@@ -52,3 +52,33 @@ df = load_bars("EURUSD", "1h", start="2025-07-01T00:00:00Z",
 ```
 
 Research code must always go through `load_bars`. `BarStore.read_unguarded` exists only for the data pipeline itself.
+
+## Run a backtest
+
+Backtest an EMA crossover against buy-and-hold on stored data (up to the reserve cutoff):
+
+```bash
+python -m backtester.run EURUSD 4h --fast 12 --slow 26
+python -m backtester.run EURUSD 1d --fast 20 --slow 50 --bias-corrected --long-only --trades 10
+```
+
+Costs: the spread comes from the data (half the bid/ask spread at each fill). Slippage defaults to 0.2 bp per unit traded; commission and overnight financing default to zero and are set with `--commission-bps`, `--swap-long` and `--swap-short` (annual rates).
+
+Timing: a position decided at a bar's close is filled at the next bar's open, so a strategy never trades on a price it couldn't have seen.
+
+In code:
+
+```python
+from backtester.data import load_bars
+from backtester.engine import Market, run_backtest, trade_log
+from backtester.metrics import summary
+from backtester.strategies import EMACrossover
+
+market = Market.from_bars(load_bars("EURUSD", "4h"))
+strategy = EMACrossover(12, 26, bias_corrected=True)
+result = run_backtest(market, strategy.positions(market))
+print(summary(result))
+print(trade_log(result))
+```
+
+Strategies are PyTorch modules. `strategy.positions(market, soft=True)` gives smooth positions, so a loss such as `-backtester.metrics.differentiable.sharpe(result.net, result.periods_per_year)` can be back-propagated to the EMA parameters. That's the basis for the gradient optimiser in milestone 5.

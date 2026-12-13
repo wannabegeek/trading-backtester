@@ -24,7 +24,8 @@ class BarStore:
         self.root = Path(root) / "bars"
 
     def _dir(self, source: str, instrument: str, timeframe: str) -> Path:
-        return self.root / f"source={source}" / f"instrument={instrument}" / f"timeframe={timeframe}"
+        return (self.root / f"source={source}" / f"instrument={instrument}"
+                / f"timeframe={timeframe}")
 
     def write(self, bars: pl.DataFrame) -> int:
         """Upsert bars. Existing rows with the same timestamp are replaced."""
