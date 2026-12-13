@@ -167,7 +167,7 @@ data/            # local Parquet store (git-ignored)
 
 ## 12. Milestones
 
-1. **Foundations:** repository scaffold, Dukascopy fetcher for one FX pair (e.g. EUR/USD), Parquet/DuckDB store, resampling, holdout guard with tests.
+1. **Foundations** ✅ (built; first live download still to run): repository scaffold, Dukascopy fetcher for one FX pair (e.g. EUR/USD), Parquet/DuckDB store, resampling, holdout guard with tests. Reserve cutoff set to 2025-07-01 in `config/settings.toml`.
 2. **First strategy:** EMA and bias-corrected EMA, crossover strategy, vectorised engine with costs, core metrics.
 3. **Validation:** walk-forward splitter with gap, Optuna optimisation, baselines, MLflow tracking.
 4. **Dashboard v1:** Trades, Performance and Metrics pages.

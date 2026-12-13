@@ -1,0 +1,21 @@
+# Project settings.
+
+[data]
+# Root folder for the local Parquet store (git-ignored).
+root = "data"
+
+[holdout]
+# Locked reserve: no bar at or after this UTC instant is returned for
+# training, tuning or validation. Loading it needs holdout=True, and every
+# such load is written to the access log.
+#
+# Fixed date rather than "last N months", so the boundary never drifts and
+# data that was once reserved never leaks into training later.
+# 2025-07-01 gives roughly 18 months of reserve as of December 2026.
+cutoff = "2025-07-01T00:00:00Z"
+
+# Append-only log of every holdout access.
+access_log = "data/holdout_access.jsonl"
+
+# Instruments held back entirely (never loaded without holdout=True).
+reserved_instruments = []

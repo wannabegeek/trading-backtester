@@ -3,3 +3,52 @@
 Backtesting environment for stock and FX trading algorithms on daily, 4-hour and hourly OHLC data, with indicator parameters tuned by machine learning (PyTorch / Optuna) and a locked reserve of recent data for final out-of-sample testing.
 
 See [PLAN.md](PLAN.md) for the full plan.
+
+## Setup
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
+```
+
+## Download data
+
+Fetch FX data from Dukascopy (free, no API key). This downloads 1-minute bid/ask candles, builds hourly bars, then 4-hour and daily bars, and prints a quality report:
+
+```bash
+python -m backtester.data.fetch EURUSD --start 2010-01-01
+```
+
+- Raw files are cached under `data/raw/`, so a re-run skips days already downloaded.
+- Bars are stored as Parquet under `data/bars/` (git-ignored).
+- Each day is two small downloads, so 15 years of one pair is about 11,000 requests. Expect it to take a while the first time.
+
+## Load bars
+
+```python
+from backtester.data import load_bars
+
+df = load_bars("EURUSD", "4h", start="2015-01-01T00:00:00Z")
+```
+
+- Timestamps are each bar's **open time in UTC**.
+- Each bar has bid and ask OHLC, plus mid `open/high/low/close` and the closing `spread`.
+- Daily bars run 17:00 to 17:00 New York time (the FX convention), and 4-hour bars are anchored to the same close, so they nest exactly inside daily bars.
+
+## The locked reserve
+
+`config/settings.toml` sets a fixed cutoff (currently **1 July 2025**). `load_bars` will not return any bar at or after it:
+
+- an open-ended request is clipped to the cutoff;
+- a request that explicitly reaches past the cutoff raises `HoldoutAccessError`;
+- instruments listed in `reserved_instruments` are refused entirely.
+
+To use the reserve, pass `holdout=True` with a `reason`. Every such load is appended to `data/holdout_access.jsonl` with the time, user, reason and git commit:
+
+```python
+df = load_bars("EURUSD", "1h", start="2025-07-01T00:00:00Z",
+               holdout=True, reason="final test of ema-crossover v1")
+```
+
+Research code must always go through `load_bars`. `BarStore.read_unguarded` exists only for the data pipeline itself.

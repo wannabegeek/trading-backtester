@@ -3,3 +3,6 @@ __pycache__/
 .venv/
 mlruns/
 *.parquet
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
