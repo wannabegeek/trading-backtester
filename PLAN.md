@@ -33,10 +33,13 @@ Data ──▶ Indicators ──▶ Strategy ──▶ Backtest engine ──▶
 
 - **Storage:** Parquet files, queried with DuckDB. Key every bar by `instrument`, `timeframe` and `timestamp` (UTC).
 - **Timeframes:** ingest hourly bars and build the 4-hour and daily bars from them, so all three timeframes come from one source and line up.
-- **Sources (to decide):**
-  - FX: OANDA or Dukascopy
-  - Stocks: Alpaca or Polygon
-  - Free sources often keep only a short history of hourly bars.
+- **FX sources (decided):**
+  - **Primary: Dukascopy.** Free, no API key, tick-level data from 2003 for major pairs. Fetch it with a Python client (e.g. `dukascopy-python`), aggregate to hourly bid/ask bars, and store those.
+  - **Secondary (later): OANDA v20 demo account.** Free practice-account API token, bid/ask candles from 2005. Used to check spread assumptions and for paper trading.
+  - **Fallback: HistData.com.** Free 1-minute CSV files from 2000, for bulk downloads if Dukascopy is unavailable.
+  - **Rejected for history:** yfinance (hourly limited to ~730 days, unofficial) and TraderMade free plan (hourly limited to ~2 months).
+  - **Rule: one source per instrument.** Prices differ between providers, sometimes by many pips, so sources are never mixed within a backtest. Each bar records its `source`.
+- **Stock sources (to decide):** Alpaca or Polygon. Free tiers often keep only a short history of hourly bars.
 - **Cleaning:**
   - Adjust stock prices for splits and dividends.
   - Set a clear rule for FX weekend gaps and for the session used for daily bars.
@@ -164,7 +167,7 @@ data/            # local Parquet store (git-ignored)
 
 ## 12. Milestones
 
-1. **Foundations:** repository scaffold, data fetcher for one FX pair, Parquet/DuckDB store, resampling, holdout guard with tests.
+1. **Foundations:** repository scaffold, Dukascopy fetcher for one FX pair (e.g. EUR/USD), Parquet/DuckDB store, resampling, holdout guard with tests.
 2. **First strategy:** EMA and bias-corrected EMA, crossover strategy, vectorised engine with costs, core metrics.
 3. **Validation:** walk-forward splitter with gap, Optuna optimisation, baselines, MLflow tracking.
 4. **Dashboard v1:** Trades, Performance and Metrics pages.
@@ -176,7 +179,7 @@ data/            # local Parquet store (git-ignored)
 ## 13. Open decisions
 
 - Which instruments to start with (FX pairs, stocks, or both)?
-- Data provider(s), and how much hourly history each one offers.
+- Stocks data provider, and how much hourly history it offers. (FX is decided: Dukascopy first, OANDA demo later.)
 - Long-only or long/short?
 - Reserve length: 12 or 18 months? Hold back whole instruments as well?
 - Cost assumptions per instrument (spread, commission, swap).
