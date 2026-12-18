@@ -16,7 +16,9 @@ re-run never downloads the same day twice.
 
 from __future__ import annotations
 
+import email.utils
 import lzma
+import random
 import struct
 import time
 import urllib.error
@@ -84,24 +86,64 @@ def decode_candles(payload: bytes, day: date, scale: float) -> pl.DataFrame:
     )
 
 
-def http_download(url: str, retries: int = 4, pause: float = 0.25) -> bytes:
-    """Download a URL. A missing file (404) is returned as empty: no data that day."""
+# Status codes that mean "slow down / try again later" rather than "no".
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _retry_after(err: urllib.error.HTTPError) -> float | None:
+    """Seconds the server asked us to wait, if it sent a usable Retry-After."""
+    value = err.headers.get("Retry-After") if err.headers else None
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+
+
+def http_download(
+    url: str,
+    retries: int = 8,
+    pause: float = 0.5,
+    max_wait: float = 60.0,
+    *,
+    opener: Callable = urllib.request.urlopen,
+    sleep: Callable[[float], None] = time.sleep,
+    jitter: Callable[[], float] = random.random,
+) -> bytes:
+    """Download a URL. A missing file (404) is returned as empty: no data that day.
+
+    Dukascopy throttles sustained downloading with 429/503 responses, so those
+    (and other transient server or network errors) are retried with capped
+    exponential backoff, honouring Retry-After when the server sends one.
+    Other HTTP errors (403, 400, ...) are raised immediately.
+    """
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "backtester/0.1"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with opener(req, timeout=30) as resp:
                 data = resp.read()
-            time.sleep(pause)  # be polite to a free service
+            if pause:
+                sleep(pause)  # be polite to a free service
             return data
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return b""
-            if attempt == retries - 1:
+            if e.code not in RETRYABLE_STATUS or attempt == retries - 1:
                 raise
+            wait = _retry_after(e)
         except (urllib.error.URLError, TimeoutError):
             if attempt == retries - 1:
                 raise
-        time.sleep(2 ** attempt)
+            wait = None
+        if wait is None:
+            wait = 2.0 ** attempt + jitter()
+        sleep(min(wait, max_wait))
     raise RuntimeError("unreachable")
 
 

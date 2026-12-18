@@ -1,8 +1,17 @@
+import io
+import urllib.error
 from datetime import UTC, date, datetime
+from email.message import Message
 
 import pytest
 
-from backtester.data.dukascopy import DukascopyClient, day_url, decode_candles, point_scale
+from backtester.data.dukascopy import (
+    DukascopyClient,
+    day_url,
+    decode_candles,
+    http_download,
+    point_scale,
+)
 from tests.conftest import FakeDownloader, make_bi5
 
 
@@ -63,3 +72,79 @@ def test_cache_avoids_second_download(tmp_path):
 def test_missing_day_yields_no_bars(tmp_path):
     client = DukascopyClient(tmp_path, FakeDownloader(missing={date(2024, 1, 3)}))
     assert client.hourly_bars("EURUSD", date(2024, 1, 3), date(2024, 1, 4)).is_empty()
+
+
+# --- http_download retry behaviour -------------------------------------------
+
+def _http_error(code, retry_after=None):
+    hdrs = Message()
+    if retry_after is not None:
+        hdrs["Retry-After"] = retry_after
+    return urllib.error.HTTPError("http://x", code, "err", hdrs, io.BytesIO(b""))
+
+
+class _FakeOpener:
+    """Raises the queued exceptions in order, then returns ``body``."""
+
+    def __init__(self, failures, body=b"data"):
+        self.failures = list(failures)
+        self.body = body
+        self.calls = 0
+
+    def __call__(self, req, timeout):
+        self.calls += 1
+        if self.failures:
+            raise self.failures.pop(0)
+        return io.BytesIO(self.body)
+
+
+def _download(opener, **kw):
+    sleeps = []
+    kw.setdefault("jitter", lambda: 0.0)
+    data = http_download("http://x", opener=opener, sleep=sleeps.append, **kw)
+    return data, sleeps
+
+
+def test_retries_through_throttling_with_growing_backoff():
+    opener = _FakeOpener([_http_error(503), _http_error(429), _http_error(503)])
+    data, sleeps = _download(opener, pause=0.5)
+    assert data == b"data"
+    assert opener.calls == 4
+    assert sleeps == [1.0, 2.0, 4.0, 0.5]  # three backoffs, then the polite pause
+
+
+def test_backoff_is_capped():
+    opener = _FakeOpener([_http_error(503)] * 8)
+    _, sleeps = _download(opener, retries=9, max_wait=30.0, pause=0.0)
+    assert max(sleeps) == 30.0
+
+
+def test_retry_after_header_is_honoured():
+    opener = _FakeOpener([_http_error(429, retry_after="17")])
+    _, sleeps = _download(opener, pause=0.0)
+    assert sleeps[0] == 17.0
+
+
+def test_gives_up_after_retries():
+    opener = _FakeOpener([_http_error(503)] * 3)
+    with pytest.raises(urllib.error.HTTPError):
+        _download(opener, retries=3)
+    assert opener.calls == 3
+
+
+def test_404_means_no_data():
+    data, _ = _download(_FakeOpener([_http_error(404)]))
+    assert data == b""
+
+
+def test_permanent_error_is_not_retried():
+    opener = _FakeOpener([_http_error(403)])
+    with pytest.raises(urllib.error.HTTPError):
+        _download(opener)
+    assert opener.calls == 1
+
+
+def test_network_error_is_retried():
+    opener = _FakeOpener([urllib.error.URLError("reset"), TimeoutError()])
+    data, _ = _download(opener)
+    assert data == b"data" and opener.calls == 3
