@@ -19,6 +19,14 @@ def max_drawdown(equity: np.ndarray) -> float:
     return float(np.min(equity / peak - 1))
 
 
+def sharpe_ratio(net: np.ndarray, periods_per_year: float) -> float:
+    """Annualised Sharpe ratio of per-bar returns (zero risk-free rate)."""
+    if net.size < 2:
+        return float("nan")
+    std = float(net.std(ddof=1))
+    return float(net.mean()) / std * math.sqrt(periods_per_year) if std > 0 else float("nan")
+
+
 def summary(result: BacktestResult, trades: pl.DataFrame | None = None) -> dict[str, float]:
     r = result.detach()
     net = r.net.numpy()
@@ -41,7 +49,7 @@ def summary(result: BacktestResult, trades: pl.DataFrame | None = None) -> dict[
         "total_return": total,
         "annual_return": ann_return,
         "annual_volatility": std * math.sqrt(ppy),
-        "sharpe": mean / std * math.sqrt(ppy) if std > 0 else float("nan"),
+        "sharpe": sharpe_ratio(net, ppy),
         "sortino": mean / downside * math.sqrt(ppy) if downside > 0 else float("nan"),
         "max_drawdown": mdd,
         "calmar": ann_return / -mdd if mdd < 0 else float("nan"),

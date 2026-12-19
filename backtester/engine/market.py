@@ -46,6 +46,12 @@ class Market:
             spread_open=t("ask_open") - t("bid_open"),
         )
 
+    def window(self, start: int, stop: int) -> Market:
+        """Bars [start, stop) as a new Market."""
+        sl = slice(start, stop)
+        return Market(self.instrument, self.timeframe, self.timestamps[sl], self.open[sl],
+                      self.high[sl], self.low[sl], self.close[sl], self.spread_open[sl])
+
     def periods_per_year(self) -> float:
         """Bars per year, measured from the data (so FX weekends are accounted for)."""
         if len(self) < 2:

@@ -5,6 +5,6 @@
 use as training objectives.
 """
 
-from backtester.metrics.report import summary
+from backtester.metrics.report import sharpe_ratio, summary
 
-__all__ = ["summary"]
+__all__ = ["sharpe_ratio", "summary"]

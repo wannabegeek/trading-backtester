@@ -82,3 +82,25 @@ print(trade_log(result))
 ```
 
 Strategies are PyTorch modules. `strategy.positions(market, soft=True)` gives smooth positions, so a loss such as `-backtester.metrics.differentiable.sharpe(result.net, result.periods_per_year)` can be back-propagated to the EMA parameters. That's the basis for the gradient optimiser in milestone 5.
+
+## Walk-forward validation
+
+Tune EMA crossover with Optuna and judge it out of sample:
+
+```bash
+python -m backtester.validate EURUSD 4h
+python -m backtester.validate EURUSD 1h --train-years 3 --validate-years 0.5 --trials 200 --long-only
+```
+
+For each fold, Optuna tunes the fast and slow periods on the training window (maximising Sharpe after costs; trials with fewer than `--min-trades` trades are discarded). The winning parameters are then run, untouched, on the next window and compared with:
+
+- **buy-and-hold** over the same window
+- **random entries** with the same number of trades and the same holding periods (`--random-runs`, default 100). "Beats random" is the share of those runs the strategy out-performed.
+
+Defaults: 4 years of training, 1 year of validation, rolling forward a year at a time (`--anchored` grows the training window instead), and a gap of `--slow-max` bars between them (the longest lookback searched). Indicators warm up on the bars before each window, so every window is traded from its first bar. The validation windows tile the out-of-sample period, so the final table stitches them into one out-of-sample record of the whole tune-then-trade process.
+
+Every run is logged to MLflow under `data/mlflow/`: one run per walk-forward (set-up, out-of-sample metrics, total trial count, git commit) with a nested run per fold. Browse them with:
+
+```bash
+mlflow ui --backend-store-uri sqlite:///$PWD/data/mlflow/mlflow.db
+```

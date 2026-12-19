@@ -24,6 +24,10 @@ class Strategy(nn.Module):
     def positions(self, market: Market, soft: bool = False) -> torch.Tensor:
         raise NotImplementedError
 
+    def warmup(self) -> int:
+        """Bars of history the strategy needs before its first live position."""
+        return 0
+
     def describe(self) -> dict[str, float | bool | str]:
         """Human-readable parameter values, for logs and reports."""
         return {}

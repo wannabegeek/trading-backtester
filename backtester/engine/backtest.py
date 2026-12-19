@@ -95,3 +95,21 @@ def run_backtest(market: Market, positions: torch.Tensor,
         entry_times=market.timestamps[1:-1], entry_prices=entry,
         periods_per_year=market.periods_per_year(),
     )
+
+
+def concat_results(results: list[BacktestResult]) -> BacktestResult:
+    """Join backtests of consecutive windows into one record.
+
+    periods_per_year is the bar-weighted mean of the parts.
+    """
+    if not results:
+        raise ValueError("no results to join")
+    cat = lambda name: torch.cat([getattr(r, name) for r in results])  # noqa: E731
+    sizes = [r.net.shape[0] for r in results]
+    ppy = sum(r.periods_per_year * n for r, n in zip(results, sizes, strict=True)) / sum(sizes)
+    return BacktestResult(
+        positions=cat("positions"), gross=cat("gross"), trading_cost=cat("trading_cost"),
+        financing=cat("financing"), net=cat("net"),
+        entry_times=np.concatenate([r.entry_times for r in results]),
+        entry_prices=cat("entry_prices"), periods_per_year=ppy,
+    )

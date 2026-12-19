@@ -14,6 +14,8 @@ dependencies = [
     "pyarrow>=15",
     "numpy>=1.26",
     "torch>=2.2",
+    "optuna>=4.0",
+    "mlflow>=3.0",
     "tzdata",
 ]
 
@@ -23,6 +25,7 @@ dev = ["pytest>=8", "ruff>=0.5", "pandas>=2"]
 [project.scripts]
 backtester-fetch = "backtester.data.fetch:main"
 backtester-run = "backtester.run:main"
+backtester-validate = "backtester.validate:main"
 
 [tool.setuptools.packages.find]
 include = ["backtester*"]
