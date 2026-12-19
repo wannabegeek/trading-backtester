@@ -10,9 +10,14 @@ from backtester.data.dukascopy import (
     day_url,
     decode_candles,
     http_download,
+    month_url,
     point_scale,
 )
 from tests.conftest import FakeDownloader, make_bi5
+
+# A clock that makes January 2024 the current, incomplete month, so
+# requests for it go through the daily minute files.
+MID_JAN_2024 = lambda: date(2024, 1, 20)  # noqa: E731
 
 
 def test_url_uses_zero_based_month():
@@ -45,7 +50,7 @@ def test_empty_file_means_no_data():
 
 
 def test_hourly_bars_and_weekend_dropped(tmp_path):
-    client = DukascopyClient(tmp_path, FakeDownloader())
+    client = DukascopyClient(tmp_path, FakeDownloader(), today=MID_JAN_2024)
     # Fri 5 Jan 2024 to Mon 8 Jan 2024 (exclusive): Fri, Sat, Sun
     bars = client.hourly_bars("EURUSD", date(2024, 1, 5), date(2024, 1, 8))
     ts = bars["timestamp"]
@@ -62,7 +67,7 @@ def test_hourly_bars_and_weekend_dropped(tmp_path):
 
 def test_cache_avoids_second_download(tmp_path):
     fake = FakeDownloader()
-    client = DukascopyClient(tmp_path, fake)
+    client = DukascopyClient(tmp_path, fake, today=MID_JAN_2024)
     client.hourly_bars("EURUSD", date(2024, 1, 3), date(2024, 1, 4))
     assert len(fake.calls) == 2  # bid + ask
     client.hourly_bars("EURUSD", date(2024, 1, 3), date(2024, 1, 4))
@@ -70,8 +75,79 @@ def test_cache_avoids_second_download(tmp_path):
 
 
 def test_missing_day_yields_no_bars(tmp_path):
-    client = DukascopyClient(tmp_path, FakeDownloader(missing={date(2024, 1, 3)}))
+    client = DukascopyClient(tmp_path, FakeDownloader(missing={date(2024, 1, 3)}),
+                             today=MID_JAN_2024)
     assert client.hourly_bars("EURUSD", date(2024, 1, 3), date(2024, 1, 4)).is_empty()
+
+
+# --- monthly hourly files ----------------------------------------------------
+
+def test_month_url_uses_zero_based_month():
+    assert month_url("eurusd", 2010, 1, "bid").endswith("/EURUSD/2010/00/BID_candles_hour_1.bi5")
+    assert month_url("EURUSD", 2024, 12, "ASK").endswith("/EURUSD/2024/11/ASK_candles_hour_1.bi5")
+
+
+def test_complete_month_uses_one_hourly_file_per_side(tmp_path):
+    fake = FakeDownloader()
+    client = DukascopyClient(tmp_path, fake, today=lambda: date(2024, 3, 1))
+    bars = client.hourly_bars("EURUSD", date(2024, 2, 1), date(2024, 3, 1))
+    assert len(fake.calls) == 2
+    assert all(u.endswith("_candles_hour_1.bi5") for u in fake.calls)
+    assert bars["timestamp"].min() == datetime(2024, 2, 1, tzinfo=UTC)
+    assert not any(t.weekday() == 5 for t in bars["timestamp"])  # weekends dropped
+    assert (bars["ask_close"] > bars["bid_close"]).all()
+
+
+def test_hourly_file_matches_minute_aggregation(tmp_path):
+    """The monthly hourly path gives exactly the bars the minute path would."""
+    start, end = date(2024, 2, 5), date(2024, 2, 19)  # partial month, spans weekends
+    monthly = DukascopyClient(tmp_path / "a", FakeDownloader(),
+                              today=lambda: date(2024, 6, 1))
+    minute = DukascopyClient(tmp_path / "b", FakeDownloader(),
+                             today=lambda: date(2024, 2, 20))  # Feb still incomplete
+    got = monthly.hourly_bars("EURUSD", start, end)
+    want = minute.hourly_bars("EURUSD", start, end)
+    assert got.height == want.height > 0
+    assert got.equals(want)
+
+
+def test_partial_range_is_clipped(tmp_path):
+    client = DukascopyClient(tmp_path, FakeDownloader(), today=lambda: date(2024, 6, 1))
+    bars = client.hourly_bars("EURUSD", date(2024, 2, 5), date(2024, 2, 6))
+    assert bars.height == 24
+    assert bars["timestamp"].min() == datetime(2024, 2, 5, tzinfo=UTC)
+    assert bars["timestamp"].max() == datetime(2024, 2, 5, 23, tzinfo=UTC)
+
+
+def test_monthly_file_is_cached(tmp_path):
+    fake = FakeDownloader()
+    client = DukascopyClient(tmp_path, fake, today=lambda: date(2024, 6, 1))
+    client.hourly_bars("EURUSD", date(2024, 2, 1), date(2024, 3, 1))
+    client.hourly_bars("EURUSD", date(2024, 2, 1), date(2024, 3, 1))
+    assert len(fake.calls) == 2
+
+
+def test_incomplete_month_uses_daily_files(tmp_path):
+    fake = FakeDownloader()
+    client = DukascopyClient(tmp_path, fake, today=lambda: date(2024, 2, 10))
+    bars = client.hourly_bars("EURUSD", date(2024, 2, 5), date(2024, 2, 7))
+    assert len(fake.calls) == 4  # 2 days x bid/ask
+    assert all(u.endswith("_candles_min_1.bi5") for u in fake.calls)
+    assert bars.height == 48
+
+
+def test_missing_monthly_file_falls_back_to_daily_and_is_not_cached(tmp_path):
+    fake = FakeDownloader(missing_months={date(2024, 2, 1)})
+    client = DukascopyClient(tmp_path, fake, today=lambda: date(2024, 6, 1))
+    bars = client.hourly_bars("EURUSD", date(2024, 2, 5), date(2024, 2, 6))
+    assert bars.height == 24
+    assert sum(u.endswith("_candles_hour_1.bi5") for u in fake.calls) == 2
+    assert sum(u.endswith("_candles_min_1.bi5") for u in fake.calls) == 2
+    # Once Dukascopy publishes the month, a re-run should pick it up.
+    fake.missing_months.clear()
+    fake.calls.clear()
+    client.hourly_bars("EURUSD", date(2024, 2, 7), date(2024, 2, 8))
+    assert sum(u.endswith("_candles_hour_1.bi5") for u in fake.calls) == 2
 
 
 # --- http_download retry behaviour -------------------------------------------

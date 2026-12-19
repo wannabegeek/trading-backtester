@@ -9,9 +9,18 @@ Note the month is zero-based (January = 00). Each record is 24 bytes,
 big-endian: seconds since 00:00 UTC (uint32), open, close, low, high (uint32,
 price multiplied by the instrument's point scale) and volume (float32).
 
-We download BID and ASK minute candles, drop minutes with no trading, and
-aggregate them to hourly bid/ask bars. Raw files are cached on disk so a
-re-run never downloads the same day twice.
+Dukascopy also publishes one file per instrument, month and side holding
+that month's hourly candles (same record format, times counted from the
+start of the month):
+
+    https://datafeed.dukascopy.com/datafeed/EURUSD/2024/00/BID_candles_hour_1.bi5
+
+For complete months we use those: two requests per month instead of ~60,
+which matters because the free feed blocks an IP for hours after a few dozen
+requests. For the current, incomplete month (or a month whose hourly file is
+missing) we fall back to the daily minute files and aggregate them to hours.
+Either way, hours with no trading are dropped. Raw files are cached on disk
+so a re-run never downloads the same file twice.
 """
 
 from __future__ import annotations
@@ -61,8 +70,19 @@ def day_url(instrument: str, day: date, side: str) -> str:
             f"{day.day:02d}/{side}_candles_min_1.bi5")
 
 
+def month_url(instrument: str, year: int, month: int, side: str) -> str:
+    side = side.upper()
+    if side not in ("BID", "ASK"):
+        raise ValueError("side must be BID or ASK")
+    return f"{BASE_URL}/{instrument.upper()}/{year:04d}/{month - 1:02d}/{side}_candles_hour_1.bi5"
+
+
 def decode_candles(payload: bytes, day: date, scale: float) -> pl.DataFrame:
-    """Decode one day's .bi5 minute candles into a DataFrame (UTC timestamps)."""
+    """Decode a .bi5 candle file into a DataFrame (UTC timestamps).
+
+    ``day`` is the date the file's time offsets count from: the day itself
+    for a minute file, the first of the month for a monthly hourly file.
+    """
     if not payload:
         return pl.DataFrame(schema={"timestamp": pl.Datetime("us", "UTC"), "open": pl.Float64,
                                     "high": pl.Float64, "low": pl.Float64,
@@ -109,7 +129,7 @@ def _retry_after(err: urllib.error.HTTPError) -> float | None:
 def http_download(
     url: str,
     retries: int = 8,
-    pause: float = 0.5,
+    pause: float = 2.0,
     max_wait: float = 60.0,
     *,
     opener: Callable = urllib.request.urlopen,
@@ -147,10 +167,20 @@ def http_download(
     raise RuntimeError("unreachable")
 
 
+def _utc_today() -> date:
+    return datetime.now(UTC).date()
+
+
+def _next_month(d: date) -> date:
+    return date(d.year + (d.month == 12), d.month % 12 + 1, 1)
+
+
 class DukascopyClient:
-    def __init__(self, cache_dir: Path, downloader: Downloader = http_download):
+    def __init__(self, cache_dir: Path, downloader: Downloader = http_download,
+                 today: Callable[[], date] = _utc_today):
         self.cache_dir = Path(cache_dir)
         self.download = downloader
+        self.today = today
 
     def _raw(self, instrument: str, day: date, side: str) -> bytes:
         path = (self.cache_dir / instrument / f"{day:%Y}" / f"{day:%m}"
@@ -159,41 +189,88 @@ class DukascopyClient:
             return path.read_bytes()
         data = self.download(day_url(instrument, day, side))
         # Never cache today's partial file.
-        if day < datetime.now(UTC).date():
+        if day < self.today():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         return data
+
+    def _raw_month(self, instrument: str, month: date, side: str) -> bytes:
+        path = (self.cache_dir / instrument / f"{month:%Y}" / f"{month:%m}"
+                / f"hour_{side}.bi5")
+        if path.exists():
+            return path.read_bytes()
+        data = self.download(month_url(instrument, month.year, month.month, side))
+        # Only called for complete months. An empty file may just mean
+        # Dukascopy hasn't published the month yet, so don't cache that.
+        if data:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return data
+
+    def _candles(self, sides: dict[str, pl.DataFrame]) -> pl.DataFrame:
+        """Join bid and ask candles on timestamp and drop untraded periods."""
+        renamed = [
+            df.rename({c: f"{side.lower()}_{c}" for c in df.columns if c != "timestamp"})
+            for side, df in sides.items()
+        ]
+        joined = renamed[0].join(renamed[1], on="timestamp", how="inner")
+        # Dukascopy writes flat zero-volume candles when nothing traded
+        # (weekends, holidays). Drop them.
+        return joined.filter((pl.col("bid_volume") > 0) | (pl.col("ask_volume") > 0))
 
     def minute_candles(self, instrument: str, day: date) -> pl.DataFrame:
         """Bid and ask minute candles for one day, joined on timestamp."""
         instrument = instrument.upper()
         scale = point_scale(instrument)
-        sides = {}
-        for side in ("BID", "ASK"):
-            df = decode_candles(self._raw(instrument, day, side), day, scale)
-            prefix = side.lower()
-            sides[side] = df.rename({c: f"{prefix}_{c}" for c in df.columns if c != "timestamp"})
-        joined = sides["BID"].join(sides["ASK"], on="timestamp", how="inner")
-        # Dukascopy writes flat zero-volume candles when nothing traded
-        # (weekends, holidays). Drop them.
-        return joined.filter((pl.col("bid_volume") > 0) | (pl.col("ask_volume") > 0))
+        return self._candles({
+            side: decode_candles(self._raw(instrument, day, side), day, scale)
+            for side in ("BID", "ASK")
+        })
+
+    def hour_candles(self, instrument: str, month: date) -> pl.DataFrame | None:
+        """Bid and ask hourly candles for one complete month, or None if
+        Dukascopy has no hourly file for it."""
+        instrument = instrument.upper()
+        scale = point_scale(instrument)
+        month = month.replace(day=1)
+        raw = {side: self._raw_month(instrument, month, side) for side in ("BID", "ASK")}
+        if not all(raw.values()):
+            return None
+        return self._candles({
+            side: decode_candles(data, month, scale) for side, data in raw.items()
+        })
 
     def hourly_bars(self, instrument: str, start: date, end: date) -> pl.DataFrame:
         """Hourly bid/ask bars for every day in [start, end)."""
+        instrument = instrument.upper()
         frames = []
-        day = start
-        while day < end:
-            frames.append(self.minute_candles(instrument, day))
-            day += timedelta(days=1)
-        minutes = pl.concat(frames) if frames else pl.DataFrame()
-        if minutes.is_empty():
+        month = start.replace(day=1)
+        while month < end:
+            lo, hi = max(month, start), min(_next_month(month), end)
+            hours = None
+            if _next_month(month) <= self.today():  # month is complete
+                hours = self.hour_candles(instrument, month)
+            if hours is not None:
+                frames.append(hours.filter(
+                    (pl.col("timestamp") >= datetime(lo.year, lo.month, lo.day, tzinfo=UTC))
+                    & (pl.col("timestamp") < datetime(hi.year, hi.month, hi.day, tzinfo=UTC))
+                ))
+            else:
+                day = lo
+                while day < hi:
+                    frames.append(self.minute_candles(instrument, day))
+                    day += timedelta(days=1)
+            month = _next_month(month)
+        candles = pl.concat(frames) if frames else pl.DataFrame()
+        if candles.is_empty():
             return empty_bars()
-        return minutes_to_hourly(minutes, instrument.upper())
+        return candles_to_hourly(candles, instrument)
 
 
-def minutes_to_hourly(minutes: pl.DataFrame, instrument: str) -> pl.DataFrame:
+def candles_to_hourly(candles: pl.DataFrame, instrument: str) -> pl.DataFrame:
+    """Aggregate minute (or already-hourly) bid/ask candles to hourly bars."""
     bars = (
-        minutes.sort("timestamp")
+        candles.sort("timestamp")
         .group_by_dynamic("timestamp", every="1h", label="left", closed="left")
         .agg(
             pl.col("bid_open").first(), pl.col("bid_high").max(),

@@ -40,17 +40,57 @@ def make_bi5(day: date, side: str, scale: float = 1e5, base: float = 1.1,
     return lzma.compress(b"".join(records), format=lzma.FORMAT_ALONE)
 
 
-class FakeDownloader:
-    """Serves synthetic files and counts calls; can mark days as missing (404)."""
+def make_hour_bi5(year: int, month: int, side: str, scale: float = 1e5) -> bytes:
+    """Build a month's .bi5 hourly-candle file by aggregating make_bi5's minutes.
 
-    def __init__(self, scale: float = 1e5, missing: set[date] | None = None):
+    Timestamps are seconds from the start of the month, as Dukascopy writes
+    them, so hourly and minute data describe exactly the same prices.
+    """
+    month_start = datetime(year, month, 1, tzinfo=UTC)
+    records = []
+    day = date(year, month, 1)
+    while day.month == month:
+        raw = lzma.decompress(make_bi5(day, side, scale))
+        minutes = [RECORD.unpack_from(raw, i) for i in range(0, len(raw), RECORD.size)]
+        day_offset = int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp()
+                         - month_start.timestamp())
+        for hour in range(24):
+            block = minutes[hour * 60:(hour + 1) * 60]
+            records.append(RECORD.pack(
+                day_offset + hour * 3600,
+                block[0][1],                    # open
+                block[-1][2],                   # close
+                min(r[3] for r in block),       # low
+                max(r[4] for r in block),       # high
+                sum(r[5] for r in block),       # volume
+            ))
+        day = date.fromordinal(day.toordinal() + 1)
+    return lzma.compress(b"".join(records), format=lzma.FORMAT_ALONE)
+
+
+class FakeDownloader:
+    """Serves synthetic day (minute) and month (hourly) files and counts calls.
+
+    Days in ``missing`` and months (first-of-month dates) in ``missing_months``
+    are served empty, as a 404 would be.
+    """
+
+    def __init__(self, scale: float = 1e5, missing: set[date] | None = None,
+                 missing_months: set[date] | None = None):
         self.calls: list[str] = []
         self.scale = scale
         self.missing = missing or set()
+        self.missing_months = missing_months or set()
 
     def __call__(self, url: str) -> bytes:
         self.calls.append(url)
         parts = url.split("/")
+        if parts[-1].endswith("_candles_hour_1.bi5"):
+            year, month0 = int(parts[-3]), int(parts[-2])
+            side = parts[-1].split("_")[0]
+            if date(year, month0 + 1, 1) in self.missing_months:
+                return b""
+            return make_hour_bi5(year, month0 + 1, side, self.scale)
         year, month0, day_ = int(parts[-4]), int(parts[-3]), int(parts[-2])
         side = parts[-1].split("_")[0]
         d = date(year, month0 + 1, day_)
