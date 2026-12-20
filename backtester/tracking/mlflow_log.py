@@ -3,8 +3,9 @@
 One parent run per walk-forward, holding the set-up, the stitched
 out-of-sample metrics, the total trial count and the git commit; one nested
 run per fold with its dates, chosen parameters and train / validate /
-baseline metrics. The tracking store is a SQLite file under the data root
-(git-ignored), browsable with:
+baseline metrics and deflated Sharpe ratio. Artifacts: folds.csv,
+oos_returns.csv and trials.csv (every Optuna trial). The tracking store is
+a SQLite file under the data root (git-ignored), browsable with:
 
     mlflow ui --backend-store-uri sqlite:///<data_root>/mlflow/mlflow.db
 """
@@ -76,7 +77,13 @@ def _fold_row(f: FoldResult) -> dict[str, Any]:
         **{f"val_{k}": v for k, v in f.validate.items()},
         **{f"bh_val_{k}": v for k, v in f.buy_hold.items()},
         **f.random,
+        **_deflation(f),
     }
+
+
+def _deflation(f: FoldResult) -> dict[str, float]:
+    d = f.deflation
+    return {k: d[k] for k in ("expected_max_sharpe", "deflated_sharpe") if k in d}
 
 
 def log_walk_forward(wf: WalkForwardResult, *, settings: Settings | None = None,
@@ -126,6 +133,7 @@ def log_walk_forward(wf: WalkForwardResult, *, settings: Settings | None = None,
         client.log_batch(child.info.run_id, params=_params(params), metrics=[
             *_metrics("train_", f.train, now), *_metrics("val_", f.validate, now),
             *_metrics("bh_val_", f.buy_hold, now), *_metrics("", f.random, now),
+            *_metrics("", _deflation(f), now),
         ], tags=[RunTag("fold", str(f.fold.index))])
         client.set_terminated(child.info.run_id)
 
@@ -138,6 +146,10 @@ def log_walk_forward(wf: WalkForwardResult, *, settings: Settings | None = None,
             "net_return": wf.oos.net.numpy(),
         }).write_csv(oos_csv)
         client.log_artifact(pid, str(folds_csv))
+        if any(f.trials_table is not None for f in wf.folds):
+            trials_csv = Path(tmp) / "trials.csv"
+            wf.trials_frame().write_csv(trials_csv)
+            client.log_artifact(pid, str(trials_csv))
         client.log_artifact(pid, str(oos_csv))
     client.set_terminated(pid)
     return pid

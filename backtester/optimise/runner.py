@@ -5,6 +5,10 @@ parameters are then run, untouched, on the validation window, alongside
 buy-and-hold and the random-entry baseline. The validation windows tile the
 out-of-sample period, so stitching them gives one honest out-of-sample
 record of the whole tune-then-trade process.
+
+Every trial is kept, and each fold's winner gets a deflated Sharpe ratio:
+the probability that its training Sharpe beats the best the search would
+have found by luck, given how many trials it took.
 """
 
 from __future__ import annotations
@@ -13,9 +17,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+import optuna
+import polars as pl
 
 from backtester.engine import BacktestResult, CostModel, Market, concat_results, trade_log
 from backtester.metrics import summary
+from backtester.metrics.deflated import deflated_sharpe
 from backtester.optimise.baselines import random_entry_baseline
 from backtester.optimise.evaluate import backtest_window
 from backtester.optimise.search import SearchSpace, optimise
@@ -38,6 +45,8 @@ class FoldResult:
     random: dict[str, float]
     validate_result: BacktestResult
     buy_hold_result: BacktestResult
+    deflation: dict[str, float] = field(default_factory=dict)  # see deflated_sharpe
+    trials_table: pl.DataFrame | None = None                    # one row per trial
 
 
 @dataclass
@@ -63,6 +72,21 @@ class WalkForwardResult:
     @property
     def trials_total(self) -> int:
         return sum(f.trials for f in self.folds)
+
+    def trials_frame(self) -> pl.DataFrame:
+        """Every trial of every fold."""
+        return pl.concat([f.trials_table for f in self.folds if f.trials_table is not None],
+                         how="diagonal_relaxed")
+
+
+def trials_table(study: optuna.Study, fold: int) -> pl.DataFrame:
+    """One row per trial: its parameters, training Sharpe (null if pruned) and trades."""
+    rows = [{"fold": fold, "trial": t.number,
+             "state": "complete" if t.value is not None else "pruned",
+             **{k: float(v) for k, v in t.params.items()},
+             "sharpe": t.value, "trades": t.user_attrs.get("trades")}
+            for t in study.trials]
+    return pl.DataFrame(rows, schema_overrides={"sharpe": pl.Float64, "trades": pl.Int64})
 
 
 def walk_forward(market: Market, space: SearchSpace, costs: CostModel | None = None, *,
@@ -101,12 +125,16 @@ def walk_forward(market: Market, space: SearchSpace, costs: CostModel | None = N
             random=random_entry_baseline(market, v0, v1, val_r, costs, runs=random_runs,
                                          seed=seed + fold.index),
             validate_result=val_r, buy_hold_result=bh_r,
+            deflation=deflated_sharpe(train_r.net.numpy(), train_r.periods_per_year,
+                                      [t.value for t in complete], n_trials=len(study.trials)),
+            trials_table=trials_table(study, fold.index),
         )
         wf.folds.append(result)
         if log:
             log(f"fold {fold.index}: train {_d(ts[a])}..{_d(ts[b - 1])}, validate "
                 f"{_d(ts[v0])}..{_d(ts[v1 - 1])}  {strategy.describe()}  "
-                f"train Sharpe {result.train['sharpe']:.2f}, "
+                f"train Sharpe {result.train['sharpe']:.2f} "
+                f"(deflated {result.deflation['deflated_sharpe']:.0%}), "
                 f"validate Sharpe {result.validate['sharpe']:.2f}")
     wf.oos = concat_results([f.validate_result for f in wf.folds])
     wf.oos_summary = summary(wf.oos)

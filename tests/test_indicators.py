@@ -81,3 +81,10 @@ def test_period_alpha_round_trip():
         period_to_alpha(0.5)
     with pytest.raises(ValueError):
         ema(torch.ones(5, dtype=torch.float64), 1.5)
+
+
+def test_period_one_has_a_finite_logit():
+    from backtester.indicators import alpha_from_logit, logit_from_period
+    logit = logit_from_period(1.0)
+    assert torch.isfinite(logit)
+    assert float(alpha_from_logit(logit)) == pytest.approx(1.0, abs=1e-9)

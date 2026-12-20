@@ -48,7 +48,9 @@ def alpha_from_logit(logit: torch.Tensor) -> torch.Tensor:
 
 
 def logit_from_period(period: float) -> torch.Tensor:
-    a = period_to_alpha(period)
+    # period 1 means alpha = 1 (the price itself), whose logit is infinite;
+    # cap alpha just below 1, which is the same average to within 1e-12.
+    a = min(period_to_alpha(period), 1 - 1e-12)
     return torch.tensor(math.log(a / (1 - a)), dtype=torch.float64)
 
 

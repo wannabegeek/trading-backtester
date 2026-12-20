@@ -11,6 +11,7 @@ replay says so rather than showing different numbers silently.
 from __future__ import annotations
 
 import math
+import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -88,6 +89,8 @@ class Replay:
     buy_hold_oos: BacktestResult
     oos_summary: dict[str, float]
     buy_hold_oos_summary: dict[str, float]
+    space: EMACrossoverSpace | None = None
+    trials: pl.DataFrame | None = None  # every Optuna trial, if the run logged them
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -111,6 +114,15 @@ def list_runs(settings: Settings, experiment: str = "walk_forward") -> list[RunI
                 dict(r.data.metrics), dict(r.data.tags), tracking_uri(settings))
         for r in runs if "mlflow.parentRunId" not in r.data.tags
     ]
+
+
+def load_artifact_csv(run: RunInfo, name: str) -> pl.DataFrame | None:
+    """A CSV artifact of ``run``, or None if it wasn't logged."""
+    client = mlflow.MlflowClient(tracking_uri=run.tracking_uri)
+    if name not in {a.path for a in client.list_artifacts(run.run_id)}:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        return pl.read_csv(client.download_artifacts(run.run_id, name, tmp))
 
 
 def _bool(v: str) -> bool:
@@ -215,4 +227,5 @@ def replay_run(run: RunInfo, settings: Settings) -> Replay:
     bh_oos = concat_results([f.buy_hold for f in out])
     return Replay(run=run, bars=bars, market=market, costs=costs, folds=out, oos=oos,
                   buy_hold_oos=bh_oos, oos_summary=summary(oos),
-                  buy_hold_oos_summary=summary(bh_oos), warnings=warnings, notes=notes)
+                  buy_hold_oos_summary=summary(bh_oos), space=space,
+                  trials=load_artifact_csv(run, "trials.csv"), warnings=warnings, notes=notes)

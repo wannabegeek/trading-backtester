@@ -27,7 +27,8 @@ from backtester.run import format_table
 
 def fold_table(wf: WalkForwardResult) -> str:
     head = (f"{'fold':>4}  {'validate':<23}  {'fast':>7} {'slow':>7}  {'train SR':>8}  "
-            f"{'val SR':>7}  {'B&H SR':>7}  {'val trades':>10}  {'beats random':>12}")
+            f"{'deflated':>8}  {'val SR':>7}  {'B&H SR':>7}  {'val trades':>10}  "
+            f"{'beats random':>12}")
     lines = [head]
     sr = lambda v: "-" if v is None or math.isnan(v) else f"{v:.2f}"  # noqa: E731
     for f in wf.folds:
@@ -35,6 +36,7 @@ def fold_table(wf: WalkForwardResult) -> str:
         lines.append(
             f"{f.fold.index:>4}  {v0}..{v1}  {f.params['fast_period']:>7.1f} "
             f"{f.params['slow_period']:>7.1f}  {sr(f.train['sharpe']):>8}  "
+            f"{f.deflation.get('deflated_sharpe', float('nan')):>8.0%}  "
             f"{sr(f.validate['sharpe']):>7}  {sr(f.buy_hold['sharpe']):>7}  "
             f"{int(f.validate['trades']):>10}  {f.random['strategy_percentile']:>12.0%}")
     return "\n".join(lines)
@@ -90,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"\n{len(wf.folds)} folds, {wf.trials_total} trials in total, gap {wf.gap_bars} bars\n")
     print(fold_table(wf))
+    print("\ndeflated: probability the fold's training Sharpe beats the best of its trials "
+          "by luck alone")
     print("\nOut of sample (validation windows stitched together):\n")
     print(format_table({"Walk-forward": wf.oos_summary, "Buy and hold": wf.buy_hold_oos_summary}))
 

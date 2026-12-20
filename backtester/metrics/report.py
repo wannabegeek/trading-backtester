@@ -9,12 +9,14 @@ import polars as pl
 
 from backtester.engine.backtest import BacktestResult
 from backtester.engine.trades import trade_log
+from backtester.metrics.deflated import psr
 
 # (key in summary(), label, format) in display order.
 METRIC_ROWS = [
     ("total_return", "Total return", "pct"), ("annual_return", "Annual return", "pct"),
     ("annual_volatility", "Annual volatility", "pct"), ("sharpe", "Sharpe", "num"),
-    ("sortino", "Sortino", "num"), ("max_drawdown", "Max drawdown", "pct"),
+    ("psr", "P(Sharpe > 0)", "pct"), ("sortino", "Sortino", "num"),
+    ("max_drawdown", "Max drawdown", "pct"),
     ("calmar", "Calmar", "num"), ("trades", "Trades", "int"),
     ("win_rate", "Win rate", "pct"), ("profit_factor", "Profit factor", "num"),
     ("time_in_market", "Time in market", "pct"), ("total_costs", "Total costs", "pct"),
@@ -67,6 +69,8 @@ def summary(result: BacktestResult, trades: pl.DataFrame | None = None) -> dict[
         "annual_return": ann_return,
         "annual_volatility": std * math.sqrt(ppy),
         "sharpe": sharpe_ratio(net, ppy),
+        # probability the true Sharpe is above zero, given length, skew and kurtosis
+        "psr": psr(net),
         "sortino": mean / downside * math.sqrt(ppy) if downside > 0 else float("nan"),
         "max_drawdown": mdd,
         "calmar": ann_return / -mdd if mdd < 0 else float("nan"),

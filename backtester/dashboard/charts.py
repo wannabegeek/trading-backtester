@@ -156,3 +156,60 @@ def metrics_table(columns: dict[str, dict[str, float] | None]) -> pl.DataFrame:
             row[name] = format_metric(None if values is None else values.get(key), kind)
         rows.append(row)
     return pl.DataFrame(rows, schema={"Metric": pl.String, **{n: pl.String for n in columns}})
+
+
+def fold_sharpe_chart(folds: list[int], train: list[float], validate: list[float],
+                      buy_hold: list[float], title: str = "Sharpe by fold") -> go.Figure:
+    """Grouped bars per fold: training, validation and buy-and-hold Sharpe."""
+    fig = go.Figure()
+    x = [f"Fold {i}" for i in folds]
+    for name, y, color in (("Train", train, VIOLET), ("Validate", validate, BLUE),
+                           ("Buy and hold (validate)", buy_hold, ORANGE)):
+        fig.add_trace(go.Bar(x=x, y=y, name=name, marker=dict(color=color, line_width=0),
+                             hovertemplate="%{y:.2f}"))
+    fig.add_hline(y=0, line=dict(color=INK2, width=1))
+    fig.update_layout(barmode="group", bargap=0.25, bargroupgap=0.08)
+    return _layout(fig, title, 380, "Sharpe")
+
+
+def landscape_heatmap(grid: pl.DataFrame, window: str, chosen: dict[str, float],
+                      limit: float, trials: pl.DataFrame | None = None,
+                      title: str = "") -> go.Figure:
+    """Sharpe over the (slow period, fast ratio) grid for one window.
+
+    ``limit`` sets a symmetric colour range, so several heatmaps share a scale.
+    The chosen parameters are starred; Optuna's trials, if given, are dots.
+    """
+    from backtester.optimise.landscape import sharpe_matrix
+    g = grid.sort("slow_period", "fast_ratio")
+    slows = np.sort(g["slow_period"].unique().to_numpy())
+    ratios = np.sort(g["fast_ratio"].unique().to_numpy())
+    z = sharpe_matrix(g, f"{window}_sharpe").T                       # rows: ratio
+    trades = sharpe_matrix(g, f"{window}_trades").T
+    fast = sharpe_matrix(g, "fast_period").T
+    fig = go.Figure(go.Heatmap(
+        x=slows, y=ratios, z=z, zmid=0, zmin=-limit, zmax=limit,
+        colorscale=[[0, NEG], [0.5, MID], [1, POS]], xgap=1, ygap=1,
+        customdata=np.dstack([fast, trades]),
+        hovertemplate=("slow %{x:.1f}, fast %{customdata[0]:.1f} (ratio %{y:.2f})<br>"
+                       "Sharpe %{z:.2f}, %{customdata[1]:.0f} trades<extra></extra>"),
+        colorbar=dict(title="Sharpe", thickness=12)))
+    if trials is not None and trials.height:
+        t = trials.filter(pl.col("state") == "complete")
+        fig.add_trace(go.Scatter(
+            x=t["slow_period"], y=t["fast_ratio"], mode="markers", name="Optuna trials",
+            marker=dict(size=5, color="rgba(0,0,0,0)", line=dict(width=1, color=INK2)),
+            hovertemplate="trial: slow %{x:.1f}, ratio %{y:.2f}<extra></extra>"))
+    fig.add_trace(go.Scatter(
+        x=[chosen["slow_period"]], y=[chosen["fast_ratio"]], mode="markers", name="chosen",
+        marker=dict(symbol="star", size=16, color="#111111", line=dict(width=2, color="white")),
+        hovertemplate="chosen: slow %{x:.1f}, ratio %{y:.2f}<extra></extra>"))
+    nice = [v for v in (2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000)
+            if slows[0] * 0.9 <= v <= slows[-1] * 1.1]
+    fig.update_xaxes(type="log", title="slow period (bars)", tickvals=nice,
+                     ticktext=[str(v) for v in nice])
+    fig.update_yaxes(range=[ratios[0] - 0.03, ratios[-1] + 0.03])
+    fig.update_layout(hovermode="closest", legend=dict(y=1.02))
+    fig = _layout(fig, title, 420, None)
+    fig.update_yaxes(title="fast / slow")
+    return fig

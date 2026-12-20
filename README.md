@@ -105,6 +105,15 @@ Every run is logged to MLflow under `data/mlflow/`: one run per walk-forward (se
 mlflow ui --backend-store-uri sqlite:///$PWD/data/mlflow/mlflow.db
 ```
 
+### Is it luck?
+
+Try enough parameter sets and one will look good by chance. Two numbers guard against that (Bailey & López de Prado):
+
+- **P(Sharpe > 0)**, the probabilistic Sharpe ratio: the chance the true Sharpe is above zero, allowing for the length of the record and the skew and fat tails of its returns. Reported for every backtest.
+- **Deflated Sharpe**: the chance the chosen parameters' true Sharpe beats the best the search would have found by luck alone, given how many trials it ran and how much their Sharpes varied. Reported per fold (`deflated` in the fold table), and across runs on the Compare page, because each new configuration you try is another draw at the same out-of-sample years.
+
+Above 95% is the usual bar. Every trial is logged to MLflow as `trials.csv`.
+
 ## Dashboard
 
 ```bash
@@ -116,5 +125,7 @@ Pick a logged walk-forward run in the sidebar. The dashboard re-runs the run's f
 - **Trades:** candles with the fast and slow EMAs, entry/exit markers and shading while a position is open, for any fold's validation or training window. Switch the chart timeframe, or select a trade in the log to zoom to it.
 - **Performance:** the out-of-sample equity curve against buy-and-hold, drawdown, and a monthly-returns heatmap.
 - **Metrics:** Train, Validate and Reserve side by side (the reserve stays empty until it's tested in milestone 8), for all folds or one, plus a per-fold table with the random-entry comparison.
+- **Robustness:** train, validate and buy-and-hold Sharpe per fold; each fold's deflated Sharpe; and a parameter landscape, Sharpe over a regular grid of EMA settings on the fold's training and validation windows, with the chosen settings and Optuna's trials marked.
+- **Compare:** every logged run ranked by out-of-sample Sharpe, deflated for the number of runs tried. Select a row to open that run on the other pages.
 
 Bars are loaded through `load_bars`, so the dashboard can't show the locked reserve.

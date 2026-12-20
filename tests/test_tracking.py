@@ -51,4 +51,18 @@ def test_logs_parent_and_one_nested_run_per_fold(wf, settings):
     assert float(child.params["opt_slow_period"]) == fold.best_params["slow_period"]
 
     artifacts = {a.path for a in client.list_artifacts(run_id)}
-    assert {"folds.csv", "oos_returns.csv"} <= artifacts
+    assert {"folds.csv", "oos_returns.csv", "trials.csv"} <= artifacts
+    assert {"deflated_sharpe", "expected_max_sharpe"} <= set(child.metrics)
+    assert "oos_psr" in m
+
+
+def test_runner_keeps_every_trial_and_deflates_each_fold(wf):
+    f = wf.folds[0]
+    assert f.trials_table.height == f.trials == 4
+    assert {"fold", "trial", "state", "slow_period", "fast_ratio", "sharpe",
+            "trades"} <= set(f.trials_table.columns)
+    assert set(f.trials_table["state"]) <= {"complete", "pruned"}
+    assert 0 <= f.deflation["deflated_sharpe"] <= 1
+    assert f.deflation["trials"] == 4
+    assert f.deflation["sharpe"] == pytest.approx(f.train["sharpe"])
+    assert wf.trials_frame().height == wf.trials_total

@@ -58,6 +58,7 @@ for f in rep.folds:
         "Validate to": str(rep.market.timestamps[v1 - 1])[:10],
         "Fast": f.params["fast_period"], "Slow": f.params["slow_period"],
         "Train Sharpe": f.train_summary["sharpe"],
+        "Deflated": f.logged.get("deflated_sharpe", float("nan")) * 100,
         "Validate Sharpe": f.validate_summary["sharpe"],
         "Buy-and-hold Sharpe": f.buy_hold_summary["sharpe"],
         "Trades": int(f.validate_summary["trades"]),
@@ -71,6 +72,10 @@ st.dataframe(
         "Train Sharpe": st.column_config.NumberColumn(format="%.2f"),
         "Validate Sharpe": st.column_config.NumberColumn(format="%.2f"),
         "Buy-and-hold Sharpe": st.column_config.NumberColumn(format="%.2f"),
+        "Deflated": st.column_config.ProgressColumn(
+            format="%.0f%%", min_value=0, max_value=100,
+            help="Probability the training Sharpe beats the best its search would have "
+                 "found by luck (see Robustness)."),
         "Beats random": st.column_config.ProgressColumn(
             format="%.0f%%", min_value=0, max_value=100,
             help="Share of random-entry runs (same trade count and holding periods) "

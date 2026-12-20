@@ -10,6 +10,7 @@ from streamlit.testing.v1 import AppTest
 
 from backtester.config import load_settings
 from backtester.dashboard import charts
+from backtester.dashboard.compare import compare_table, luck_threshold, oos_stats
 from backtester.dashboard.replay import ema_lines, list_runs, replay_run
 from backtester.data import load_bars
 from backtester.data.resample import resample
@@ -90,6 +91,38 @@ def test_replay_reproduces_the_logged_run(env):
     assert rep.oos_summary["sharpe"] == pytest.approx(wf.oos_summary["sharpe"])
 
 
+def test_replay_loads_the_trials(env):
+    rep = replay_run(list_runs(env["settings"])[0], env["settings"])
+    assert rep.trials is not None and rep.trials.height == env["wf"].trials_total
+    assert rep.space is not None and rep.space.slow_max == 60
+
+
+def test_compare_ranks_runs_and_deflates_by_their_number(env):
+    runs = list_runs(env["settings"])
+    stats = {r.run_id: oos_stats(r) for r in runs}
+    s = stats[runs[0].run_id]
+    assert s["n"] == env["wf"].oos.net.shape[0]
+    assert s["periods_per_year"] == pytest.approx(env["wf"].oos.periods_per_year, rel=0.01)
+    t = compare_table(runs, stats)
+    row = t.row(0, named=True)
+    assert row["run_id"] == env["run_id"]
+    assert row["OOS Sharpe"] == pytest.approx(env["wf"].oos_summary["sharpe"])
+    assert row["P(Sharpe > 0)"] == pytest.approx(env["wf"].oos_summary["psr"])
+    # one run: nothing to deflate for
+    assert luck_threshold(runs) == 0.0
+    assert row["Deflated"] == pytest.approx(row["P(Sharpe > 0)"])
+
+
+def test_compare_luck_threshold_grows_with_more_runs(env):
+    from dataclasses import replace
+    base = list_runs(env["settings"])[0]
+    many = [replace(base, run_id=str(i), metrics={**base.metrics, "oos_sharpe": v})
+            for i, v in enumerate([-0.5, 0.1, 0.3, 0.9, -0.2, 0.4])]
+    assert luck_threshold(many) > luck_threshold(many[:2]) > 0
+    t = compare_table(many, {})
+    assert t["OOS Sharpe"].to_list() == sorted(t["OOS Sharpe"].to_list(), reverse=True)
+
+
 def test_replay_warns_when_data_has_changed(env, tmp_path):
     # Same run, but the store now holds different prices.
     toml = tmp_path / "settings.toml"
@@ -131,6 +164,22 @@ def test_price_chart_has_candles_lines_and_trade_markers(env):
     assert {"fast EMA", "slow EMA"} <= names
     assert any("entry" in n for n in names) and any("exit" in n for n in names)
     assert len(fig.layout.shapes) == f.validate_trades.height  # one shaded band per trade
+
+
+def test_landscape_and_fold_charts(env):
+    from backtester.optimise.landscape import parameter_grid
+    rep = replay_run(list_runs(env["settings"])[0], env["settings"])
+    f = rep.folds[0]
+    grid = parameter_grid(rep.space, rep.market, {"train": f.fold.train,
+                                                  "validate": f.fold.validate},
+                          rep.costs, slow_steps=4, ratio_steps=3)
+    chosen = {"slow_period": f.params["slow_period"],
+              "fast_ratio": f.params["fast_period"] / f.params["slow_period"]}
+    fig = charts.landscape_heatmap(grid, "train", chosen, 1.0, rep.trials, title="Train")
+    assert [t.type for t in fig.data] == ["heatmap", "scatter", "scatter"]
+    assert fig.data[0].z.shape == (3, 4)  # rows: fast ratio, columns: slow period
+    bars = charts.fold_sharpe_chart([0, 1], [1.0, 0.5], [-0.2, 0.1], [0.3, 0.0])
+    assert [t.name for t in bars.data] == ["Train", "Validate", "Buy and hold (validate)"]
 
 
 def test_time_gaps_hide_weekends():
@@ -177,7 +226,8 @@ def app_env(env, monkeypatch):
     return env
 
 
-@pytest.mark.parametrize("page", ["trades.py", "performance.py", "metrics.py"])
+@pytest.mark.parametrize("page", ["trades.py", "performance.py", "metrics.py",
+                                  "robustness.py", "compare.py"])
 def test_page_renders(app_env, page):
     at = AppTest.from_file(str(APP / "views" / page), default_timeout=60)
     at.session_state["run_id"] = app_env["run_id"]
