@@ -96,7 +96,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_track:
         from backtester.tracking.mlflow_log import log_walk_forward, tracking_uri
         settings = load_settings()
-        run_id = log_walk_forward(wf, settings=settings, experiment=args.experiment)
+        run_id = log_walk_forward(wf, settings=settings, experiment=args.experiment,
+                                  extra_params={"bars_start": args.start or "none",
+                                                "bars_end": args.end or "none"})
         print(f"\nLogged to MLflow run {run_id}. Browse with:\n"
               f"  mlflow ui --backend-store-uri {tracking_uri(settings)}")
     return 0

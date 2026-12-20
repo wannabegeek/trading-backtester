@@ -170,7 +170,7 @@ data/            # local Parquet store (git-ignored)
 1. **Foundations** ✅ (built; first live download still to run): repository scaffold, Dukascopy fetcher for one FX pair (e.g. EUR/USD), Parquet/DuckDB store, resampling, holdout guard with tests. Reserve cutoff set to 2025-07-01 in `config/settings.toml`.
 2. **First strategy** ✅: EMA and bias-corrected EMA (differentiable, checked against pandas), crossover strategy with soft/hard positions, vectorised engine with costs and next-bar-open fills, trade log, buy-and-hold baseline, core metrics, `backtester.run` command.
 3. **Validation** ✅: walk-forward splitter with gap (calendar windows, validation windows tiling the out-of-sample period, indicators warmed on earlier bars), Optuna optimisation re-tuned per fold, buy-and-hold and random-entry baselines, MLflow tracking (parent run + nested run per fold), `backtester.validate` command.
-4. **Dashboard v1:** Trades, Performance and Metrics pages.
+4. **Dashboard v1** ✅: Streamlit app (`streamlit run app/main.py`) that replays logged walk-forward runs from MLflow and checks them against the logged metrics; Trades (candles, EMAs, entries/exits, trade log with zoom, timeframe switcher), Performance (OOS equity vs buy-and-hold, drawdown, monthly heatmap) and Metrics (Train / Validate / Reserve, per-fold table) pages.
 5. **Gradient route:** differentiable engine, PyTorch optimiser, comparison against Optuna.
 6. **Robustness:** parameter heatmaps, deflated Sharpe, Compare page.
 7. **Breadth:** more indicators and strategies, stocks data source, more instruments.

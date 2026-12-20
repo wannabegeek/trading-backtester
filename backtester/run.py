@@ -9,37 +9,21 @@ Loads bars through load_bars, so the locked reserve is never touched.
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 
 from backtester.data import load_bars
 from backtester.engine import CostModel, Market, run_backtest, trade_log
 from backtester.metrics import summary
+from backtester.metrics.report import METRIC_ROWS, format_metric
 from backtester.strategies import BuyAndHold, EMACrossover
-
-_ROWS = [
-    ("total_return", "Total return", "pct"), ("annual_return", "Annual return", "pct"),
-    ("annual_volatility", "Annual volatility", "pct"), ("sharpe", "Sharpe", "num"),
-    ("sortino", "Sortino", "num"), ("max_drawdown", "Max drawdown", "pct"),
-    ("calmar", "Calmar", "num"), ("trades", "Trades", "int"),
-    ("win_rate", "Win rate", "pct"), ("profit_factor", "Profit factor", "num"),
-    ("time_in_market", "Time in market", "pct"), ("total_costs", "Total costs", "pct"),
-    ("years", "Years", "num"),
-]
-
-
-def _fmt(v: float, kind: str) -> str:
-    if v is None or (isinstance(v, float) and math.isnan(v)):
-        return "-"
-    return {"pct": f"{v:.2%}", "num": f"{v:.2f}", "int": f"{int(v)}"}[kind]
 
 
 def format_table(columns: dict[str, dict[str, float]]) -> str:
     names = list(columns)
-    width = max(len(label) for _, label, _ in _ROWS)
+    width = max(len(label) for _, label, _ in METRIC_ROWS)
     lines = [" " * width + "".join(f"{n:>16}" for n in names)]
-    for key, label, kind in _ROWS:
-        lines.append(f"{label:<{width}}" + "".join(f"{_fmt(columns[n][key], kind):>16}"
+    for key, label, kind in METRIC_ROWS:
+        lines.append(f"{label:<{width}}" + "".join(f"{format_metric(columns[n][key], kind):>16}"
                                                    for n in names))
     return "\n".join(lines)
 

@@ -1,0 +1,219 @@
+import math
+from pathlib import Path
+
+import numpy as np
+import optuna
+import polars as pl
+import pytest
+import torch
+from streamlit.testing.v1 import AppTest
+
+from backtester.config import load_settings
+from backtester.dashboard import charts
+from backtester.dashboard.replay import ema_lines, list_runs, replay_run
+from backtester.data import load_bars
+from backtester.data.resample import resample
+from backtester.data.schema import BAR_SCHEMA, Timeframe
+from backtester.data.store import BarStore
+from backtester.engine import CostModel, Market
+from backtester.optimise.runner import walk_forward
+from backtester.optimise.search import EMACrossoverSpace
+from backtester.tracking.mlflow_log import log_walk_forward
+from tests.test_engine import make_market
+
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+APP = Path(__file__).resolve().parent.parent / "app"
+
+
+def synthetic_hourly(start="2019-01-07", years=3.0, seed=5) -> pl.DataFrame:
+    n = int(years * 365.25 * 24)
+    rng = np.random.default_rng(seed)
+    mid = 1.1 * np.exp(np.cumsum(rng.normal(0, 0.0012, n)))
+    ts = np.datetime64(start, "us") + np.arange(n) * np.timedelta64(1, "h")
+    half = 0.00005
+    df = pl.DataFrame({
+        "instrument": "EURUSD", "timeframe": "1h",
+        "timestamp": pl.Series(ts).dt.replace_time_zone("UTC"),
+        "bid_open": mid - half, "bid_high": mid * 1.001 - half,
+        "bid_low": mid * 0.999 - half, "bid_close": mid - half,
+        "ask_open": mid + half, "ask_high": mid * 1.001 + half,
+        "ask_low": mid * 0.999 + half, "ask_close": mid + half,
+        "volume": 100.0, "source": "dukascopy",
+    })
+    return df.select(list(BAR_SCHEMA)).cast(BAR_SCHEMA)
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory):
+    """A data store with 3 years of synthetic EURUSD, and one logged walk-forward."""
+    root = tmp_path_factory.mktemp("dash")
+    toml = root / "settings.toml"
+    toml.write_text(f'[data]\nroot = "{root / "data"}"\n\n[holdout]\n'
+                    f'cutoff = "2024-07-01T00:00:00Z"\n'
+                    f'access_log = "{root / "data" / "holdout.jsonl"}"\n')
+    settings = load_settings(toml)
+    store = BarStore(settings.data_root)
+    hourly = synthetic_hourly()
+    store.write(hourly)
+    for tf in (Timeframe.H4, Timeframe.D1):
+        store.write(resample(hourly, tf))
+    market = Market.from_bars(load_bars("EURUSD", "4h", settings=settings))
+    wf = walk_forward(market, EMACrossoverSpace(slow_min=10, slow_max=60), CostModel(),
+                      train_years=1, validate_years=0.5, n_trials=6, seed=0, min_trades=1,
+                      random_runs=5)
+    run_id = log_walk_forward(wf, settings=settings, experiment="walk_forward",
+                              extra_params={"bars_start": "none", "bars_end": "none"})
+    return {"toml": toml, "settings": settings, "wf": wf, "run_id": run_id}
+
+
+# ---- runs and replay ------------------------------------------------------------
+
+def test_list_runs_finds_the_parent_run_only(env):
+    runs = list_runs(env["settings"])
+    assert [r.run_id for r in runs] == [env["run_id"]]
+    r = runs[0]
+    assert (r.instrument, r.timeframe, r.strategy) == ("EURUSD", "4h", "ema_crossover")
+    assert "EURUSD 4h" in r.label
+
+
+def test_replay_reproduces_the_logged_run(env):
+    wf = env["wf"]
+    rep = replay_run(list_runs(env["settings"])[0], env["settings"])
+    assert rep.warnings == []
+    assert len(rep.folds) == len(wf.folds)
+    for got, want in zip(rep.folds, wf.folds, strict=True):
+        assert got.fold == want.fold
+        torch.testing.assert_close(got.validate.net, want.validate_result.net)
+        assert got.validate_summary["sharpe"] == pytest.approx(want.validate["sharpe"])
+        assert got.train_summary["sharpe"] == pytest.approx(want.train["sharpe"])
+    torch.testing.assert_close(rep.oos.net, wf.oos.net)
+    assert rep.oos_summary["sharpe"] == pytest.approx(wf.oos_summary["sharpe"])
+
+
+def test_replay_warns_when_data_has_changed(env, tmp_path):
+    # Same run, but the store now holds different prices.
+    toml = tmp_path / "settings.toml"
+    toml.write_text(env["toml"].read_text().replace(
+        str(env["settings"].data_root), str(tmp_path / "data")))
+    other = load_settings(toml)
+    store = BarStore(other.data_root)
+    hourly = synthetic_hourly(seed=99)
+    store.write(hourly)
+    store.write(resample(hourly, Timeframe.H4))
+    run = list_runs(env["settings"])[0]
+    rep = replay_run(run, other)
+    assert any("differs from the logged" in w for w in rep.warnings)
+
+
+def test_ema_lines_warm_up_on_earlier_bars():
+    m = make_market(list(np.linspace(1.0, 2.0, 400)))
+    from backtester.strategies import EMACrossover
+    s = EMACrossover(5, 20)
+    fast, slow = ema_lines(s, m, 200, 300)
+    assert fast.shape == slow.shape == (100,)
+    # rising prices: the fast average sits above the slow one from the first bar
+    assert (fast > slow).all()
+
+
+# ---- charts ---------------------------------------------------------------------
+
+def test_price_chart_has_candles_lines_and_trade_markers(env):
+    rep = replay_run(list_runs(env["settings"])[0], env["settings"])
+    f = rep.folds[0]
+    v0, v1 = f.fold.validate
+    bars = rep.bars[v0:v1]
+    fast, slow = ema_lines(f.strategy, rep.market, v0, v1)
+    fig = charts.price_chart(bars, {"fast EMA": fast.numpy(), "slow EMA": slow.numpy()},
+                             f.validate_trades)
+    kinds = [t.type for t in fig.data]
+    assert kinds[0] == "candlestick"
+    names = {t.name for t in fig.data}
+    assert {"fast EMA", "slow EMA"} <= names
+    assert any("entry" in n for n in names) and any("exit" in n for n in names)
+    assert len(fig.layout.shapes) == f.validate_trades.height  # one shaded band per trade
+
+
+def test_time_gaps_hide_weekends():
+    hours = np.arange(0, 24 * 14, 4)
+    keep = [h for h in hours if (h // 24) % 7 not in (5, 6)]  # drop days 5 and 6 each week
+    x = np.datetime64("2024-01-01", "us") + np.array(keep) * np.timedelta64(1, "h")
+    breaks = charts.time_gaps(x)
+    assert len(breaks) == 1  # one weekend fully inside the window
+    assert breaks[0]["bounds"] == ["2024-01-06T00:00:00.000000", "2024-01-08T00:00:00.000000"]
+
+
+def test_monthly_returns_compound_within_each_month():
+    times = np.array(["2024-01-10", "2024-01-20", "2024-02-05"], dtype="datetime64[us]")
+    net = np.array([0.10, 0.10, -0.05])
+    df = charts.monthly_returns(times, net)
+    jan = df.filter((pl.col("year") == 2024) & (pl.col("month") == 1))["return"][0]
+    feb = df.filter((pl.col("year") == 2024) & (pl.col("month") == 2))["return"][0]
+    assert jan == pytest.approx(0.21) and feb == pytest.approx(-0.05)
+    fig = charts.monthly_heatmap(df)
+    assert fig.data[0].type == "heatmap"
+
+
+def test_equity_and_drawdown_charts(env):
+    rep = replay_run(list_runs(env["settings"])[0], env["settings"])
+    eq = charts.equity_chart(rep.oos, rep.buy_hold_oos)
+    assert [t.name for t in eq.data] == ["Walk-forward", "Buy and hold"]
+    dd = charts.drawdown_chart(rep.oos)
+    assert max(dd.data[0].y) <= 0.0
+
+
+def test_metrics_table_formats_columns():
+    cols = {"Train": {"sharpe": 1.234, "total_return": 0.1}, "Reserve": None}
+    t = charts.metrics_table(cols)
+    assert t.columns == ["Metric", "Train", "Reserve"]
+    row = t.filter(pl.col("Metric") == "Sharpe").row(0, named=True)
+    assert row == {"Metric": "Sharpe", "Train": "1.23", "Reserve": "-"}
+
+
+# ---- pages ----------------------------------------------------------------------
+
+@pytest.fixture
+def app_env(env, monkeypatch):
+    monkeypatch.setenv("BACKTESTER_SETTINGS", str(env["toml"]))
+    return env
+
+
+@pytest.mark.parametrize("page", ["trades.py", "performance.py", "metrics.py"])
+def test_page_renders(app_env, page):
+    at = AppTest.from_file(str(APP / "views" / page), default_timeout=60)
+    at.session_state["run_id"] = app_env["run_id"]
+    at.run()
+    assert not at.exception, at.exception
+    assert len(at.get("plotly_chart")) + len(at.dataframe) > 0
+
+
+def test_metrics_page_shows_train_validate_reserve(app_env):
+    at = AppTest.from_file(str(APP / "views" / "metrics.py"), default_timeout=60)
+    at.session_state["run_id"] = app_env["run_id"]
+    at.run()
+    cols = at.dataframe[0].value.columns.tolist()
+    assert cols[:4] == ["Metric", "Train", "Validate", "Reserve"]
+
+
+def test_trades_page_switches_timeframe(app_env):
+    at = AppTest.from_file(str(APP / "views" / "trades.py"), default_timeout=60)
+    at.session_state["run_id"] = app_env["run_id"]
+    at.run()
+    at.selectbox(key="chart_tf").set_value("1h").run()
+    assert not at.exception, at.exception
+
+
+def test_main_app_with_no_runs_explains_what_to_do(tmp_path, monkeypatch):
+    toml = tmp_path / "settings.toml"
+    toml.write_text(f'[data]\nroot = "{tmp_path / "data"}"\n\n[holdout]\n'
+                    f'cutoff = "2024-07-01T00:00:00Z"\n'
+                    f'access_log = "{tmp_path / "data" / "holdout.jsonl"}"\n')
+    monkeypatch.setenv("BACKTESTER_SETTINGS", str(toml))
+    at = AppTest.from_file(str(APP / "main.py"), default_timeout=60)
+    at.run()
+    assert not at.exception, at.exception
+    assert any("backtester.validate" in m.value for m in [*at.markdown, *at.info])
+
+
+def test_sharpe_is_finite_in_fixture(env):
+    # guard: the fixture's synthetic market must give a usable run
+    assert math.isfinite(env["wf"].oos_summary["sharpe"])

@@ -45,8 +45,10 @@ def test_logs_parent_and_one_nested_run_per_fold(wf, settings):
     child = children[0].data
     assert {"val_sharpe", "train_sharpe", "bh_val_sharpe", "strategy_percentile"} <= set(
         child.metrics)
-    assert {"fold", "train_start", "validate_end", "slow_period", "fast_period"} <= set(
-        child.params)
+    assert {"fold", "train_start", "validate_end", "slow_period", "fast_period",
+            "opt_slow_period", "opt_fast_ratio"} <= set(child.params)
+    fold = wf.folds[int(child.params["fold"])]
+    assert float(child.params["opt_slow_period"]) == fold.best_params["slow_period"]
 
     artifacts = {a.path for a in client.list_artifacts(run_id)}
     assert {"folds.csv", "oos_returns.csv"} <= artifacts

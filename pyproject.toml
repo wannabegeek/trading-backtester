@@ -16,6 +16,8 @@ dependencies = [
     "torch>=2.2",
     "optuna>=4.0",
     "mlflow>=3.0",
+    "streamlit>=1.40",
+    "plotly>=5.20",
     "tzdata",
 ]
 

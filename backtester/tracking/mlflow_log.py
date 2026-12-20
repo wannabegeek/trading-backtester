@@ -121,6 +121,8 @@ def log_walk_forward(wf: WalkForwardResult, *, settings: Settings | None = None,
         params = {k: row[k] for k in ("fold", "train_start", "train_end", "validate_start",
                                       "validate_end", "trials", "pruned")}
         params.update(f.params)
+        # Optuna's exact values, so a replay reproduces the fold bit for bit.
+        params.update({f"opt_{k}": repr(float(v)) for k, v in f.best_params.items()})
         client.log_batch(child.info.run_id, params=_params(params), metrics=[
             *_metrics("train_", f.train, now), *_metrics("val_", f.validate, now),
             *_metrics("bh_val_", f.buy_hold, now), *_metrics("", f.random, now),

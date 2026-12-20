@@ -10,6 +10,23 @@ import polars as pl
 from backtester.engine.backtest import BacktestResult
 from backtester.engine.trades import trade_log
 
+# (key in summary(), label, format) in display order.
+METRIC_ROWS = [
+    ("total_return", "Total return", "pct"), ("annual_return", "Annual return", "pct"),
+    ("annual_volatility", "Annual volatility", "pct"), ("sharpe", "Sharpe", "num"),
+    ("sortino", "Sortino", "num"), ("max_drawdown", "Max drawdown", "pct"),
+    ("calmar", "Calmar", "num"), ("trades", "Trades", "int"),
+    ("win_rate", "Win rate", "pct"), ("profit_factor", "Profit factor", "num"),
+    ("time_in_market", "Time in market", "pct"), ("total_costs", "Total costs", "pct"),
+    ("years", "Years", "num"),
+]
+
+
+def format_metric(v: float | None, kind: str) -> str:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "-"
+    return {"pct": f"{v:.2%}", "num": f"{v:.2f}", "int": f"{int(v)}"}[kind]
+
 
 def max_drawdown(equity: np.ndarray) -> float:
     """Largest peak-to-trough fall, as a negative fraction (e.g. -0.12)."""

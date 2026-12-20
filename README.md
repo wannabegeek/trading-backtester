@@ -104,3 +104,17 @@ Every run is logged to MLflow under `data/mlflow/`: one run per walk-forward (se
 ```bash
 mlflow ui --backend-store-uri sqlite:///$PWD/data/mlflow/mlflow.db
 ```
+
+## Dashboard
+
+```bash
+streamlit run app/main.py
+```
+
+Pick a logged walk-forward run in the sidebar. The dashboard re-runs the run's folds from their logged parameters (backtests take milliseconds), checks the result against the logged metrics, and warns if the bars or the code have changed since the run.
+
+- **Trades:** candles with the fast and slow EMAs, entry/exit markers and shading while a position is open, for any fold's validation or training window. Switch the chart timeframe, or select a trade in the log to zoom to it.
+- **Performance:** the out-of-sample equity curve against buy-and-hold, drawdown, and a monthly-returns heatmap.
+- **Metrics:** Train, Validate and Reserve side by side (the reserve stays empty until it's tested in milestone 8), for all folds or one, plus a per-fold table with the random-entry comparison.
+
+Bars are loaded through `load_bars`, so the dashboard can't show the locked reserve.
