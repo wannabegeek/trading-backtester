@@ -218,14 +218,16 @@ def _walk_arrays(seed):
 def test_prefiltered_wammie_and_kiss_match_full_scan(seed, zp):
     from backtester.patterns.candles import _kiss, _run, _wammie
     o, h, lo, c, a = _walk_arrays(seed)
-    f = ZoneFinder(h, lo, c, a, ZoneParams(**zp))
+    def fresh():  # an uncached finder, so the fast paths never reuse the scans' at(t)
+        return ZoneFinder(h, lo, c, a, ZoneParams(**zp))
+
     for gap_min in (3, 10):
-        got = wammie_moolah(o, h, lo, c, a, f, gap_min=gap_min)
-        want = _run(_wammie, o, h, lo, c, a, f, gap_min=gap_min, bounce=1.0, buffer=0.1,
-                    prefilter=False)
+        got = wammie_moolah(o, h, lo, c, a, fresh(), gap_min=gap_min)
+        want = _run(_wammie, o, h, lo, c, a, fresh(), gap_min=gap_min, bounce=1.0,
+                    buffer=0.1, prefilter=False)
         assert got == want and want
     for kiss_bars in (2, 12):
-        got = last_kiss(o, h, lo, c, a, f, kiss_bars=kiss_bars)
-        want = _run(_kiss, o, h, lo, c, a, f, kiss_bars=kiss_bars, buffer=0.1,
+        got = last_kiss(o, h, lo, c, a, fresh(), kiss_bars=kiss_bars)
+        want = _run(_kiss, o, h, lo, c, a, fresh(), kiss_bars=kiss_bars, buffer=0.1,
                     prefilter=False)
         assert got == want and want

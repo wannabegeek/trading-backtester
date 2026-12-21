@@ -223,3 +223,30 @@ def test_density_of_one_point_equals_batch():
         h = float(rng.uniform(0.01, 2.0))
         batch = _density(window, x, h)
         assert [_density(window, x[i:i + 1], h)[0] for i in range(5)] == batch.tolist()
+
+
+def test_uncached_first_and_containing_equal_scan_over_at():
+    m = random_walk(2000, seed=6)
+    h, lo, c = (x.numpy() for x in (m.high, m.low, m.close))
+    a = atr(m.high, m.low, m.close).numpy()
+    rng = np.random.default_rng(2)
+    for kw in ({"confidence": 0.0}, {"confidence": 0.4}, {"confidence": 0.7, "tol": 1.2}):
+        params = ZoneParams(swing=3, lookback=150, **kw)
+        scan = ZoneFinder(h, lo, c, a, params)
+        hits = 0
+        for t in range(160, 2000, 3):
+            fast = ZoneFinder(h, lo, c, a, params)  # nothing cached at t
+            zones = scan.at(t)
+            p = lo[t] + rng.normal(0, 0.5) * a[t]
+            want = next((z for z in zones if z.low <= p <= z.high), None)
+            assert fast.containing(t, p) == want
+            hits += want is not None
+            p0, p1 = sorted(c[t] + rng.normal(0, 2, 2) * a[t])
+            meets = lambda z, p0=p0, p1=p1: z.high >= p0 and z.low <= p1  # noqa: E731
+            for reverse in (False, True):
+                order = zones[::-1] if reverse else zones
+                want = next((z for z in order if meets(z)), None)
+                got = ZoneFinder(h, lo, c, a, params).first(t, meets, reverse=reverse,
+                                                            near=(p0, p1))
+                assert got == want
+        assert hits > 20

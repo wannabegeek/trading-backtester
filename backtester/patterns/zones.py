@@ -139,7 +139,8 @@ def _peak(window: np.ndarray, h: float, n_grid: int) -> float:
 
 
 class ZoneFinder:
-    """Zones at any bar t, computed lazily and cached per bar.
+    """Zones at any bar t, computed lazily. ``at(t)`` is cached per bar (callers ask it at
+    few bars); the building blocks keep only the last bar, so memory stays small.
 
     ``first(t, accept, near=...)`` only builds the clusters whose band can meet the price
     range ``near`` and only computes the density for zones that ``accept`` takes, so a
@@ -168,18 +169,17 @@ class ZoneFinder:
         self._lo = np.searchsorted(self._idx, bars - params.lookback, side="right").tolist()
         self._hi = np.searchsorted(self._idx, bars - params.swing, side="right").tolist()
         self._cache: dict[int, list[Zone]] = {}
-        self._sorted_cache: dict[int, tuple | None] = {}
-        self._peak_cache: dict[int, _Peak] = {}
+        # one bar each: a pattern asks about a bar, then moves on (no unbounded growth)
+        self._sorted_last: tuple[int, tuple | None] = (-1, None)
+        self._peak_last: tuple[int, _Peak | None] = (-1, None)
 
     # ---- building blocks -------------------------------------------------------------
 
     def _sorted(self, t: int) -> tuple[np.ndarray, np.ndarray, float] | None:
         """Sorted swing prices known at t, the cluster start indices plus the end, and the
         tolerance. Written for speed: patterns call it at most bars."""
-        try:
-            return self._sorted_cache[t]
-        except KeyError:
-            pass
+        if self._sorted_last[0] == t:
+            return self._sorted_last[1]
         out = None
         a = self._atr[t]
         lo, hi = self._lo[t], self._hi[t]
@@ -188,7 +188,7 @@ class ZoneFinder:
             tol = self.params.tol * a
             starts = ((prices[1:] - prices[:-1]) >= tol).nonzero()[0] + 1
             out = (prices, np.concatenate(([0], starts, [len(prices)])), tol)
-        self._sorted_cache[t] = out
+        self._sorted_last = (t, out)
         return out
 
     def _zones(self, t: int, near: tuple[float, float] | None = None) -> list[Zone]:
@@ -222,11 +222,12 @@ class ZoneFinder:
 
     def _peak(self, t: int) -> _Peak:
         """The density peak of the lookback window at t."""
-        got = self._peak_cache.get(t)
-        if got is None:
+        last_t, got = self._peak_last
+        if last_t != t or got is None:
             p = self.params
             window = np.sort(self.close[max(0, t - p.lookback + 1):t + 1])
-            got = self._peak_cache[t] = _Peak(window, p.bandwidth * self.atr[t], self.GRID)
+            got = _Peak(window, p.bandwidth * self.atr[t], self.GRID)
+            self._peak_last = (t, got)
         return got
 
     def _finish(self, t: int, zones: list[Zone]) -> list[Zone]:
@@ -260,8 +261,11 @@ class ZoneFinder:
         return zones
 
     def levels(self, t: int) -> np.ndarray:
-        """Levels of the zones at t (as in ``at``)."""
-        return np.array([z.level for z in self.at(t)])
+        """Levels of the zones at t (as in ``at``), without caching them (for charts)."""
+        zones = self._cache.get(t)
+        if zones is None:
+            zones = self._finish(t, self._zones(t))
+        return np.array([z.level for z in zones])
 
     def first(self, t: int, accept, reverse: bool = False,
               near: tuple[float, float] | None = None) -> Zone | None:

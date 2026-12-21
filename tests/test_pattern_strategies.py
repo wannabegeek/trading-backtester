@@ -256,8 +256,8 @@ SPEED_BUILDERS = {
 }
 
 
-@pytest.mark.parametrize("lookback, confidence, limit", [(480, 0.0, 1.0), (2400, 0.0, 3.0),
-                                                         (2400, 0.4, 3.0)])
+@pytest.mark.parametrize("lookback, confidence, limit", [(480, 0.0, 1.0), (480, 0.4, 1.5),
+                                                         (2400, 0.0, 3.0), (2400, 0.4, 3.0)])
 @pytest.mark.parametrize("name", NAMES)
 def test_speed(name, lookback, confidence, limit):
     """One hourly training window (25k bars) per Global Constraints; zone lookbacks of 20
@@ -267,3 +267,19 @@ def test_speed(name, lookback, confidence, limit):
     t0 = time.perf_counter()
     backtest_window(s, m, s.warmup(), len(m))
     assert time.perf_counter() - t0 < limit
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_memory_stays_small(name, walk):
+    """The strategy keeps its finder alive; the finder must not hold per-bar state."""
+    import tracemalloc
+    z = ZoneParams(swing=3, lookback=600, confidence=0.4)
+    s = SPEED_BUILDERS[name](z)
+    tracemalloc.start()
+    s.simulation(walk)
+    s.indicators(walk)
+    retained = tracemalloc.get_traced_memory()[0]
+    tracemalloc.stop()
+    setups, finder = s.setups(walk)
+    assert len(finder._cache) <= len(setups)  # at(t) only for targets at setup bars
+    assert retained < 5_000_000
