@@ -128,13 +128,12 @@ class PatternStrategy(Strategy):
         c = market.close.numpy()
         support, resistance = np.full(T, np.nan), np.full(T, np.nan)
         for t in range(self.zone.lookback, T):
-            levels = [z.level for z in finder.at(t)]
-            below = [x for x in levels if x < c[t]]
-            above = [x for x in levels if x > c[t]]
-            if below:
-                support[t] = max(below)
-            if above:
-                resistance[t] = min(above)
+            levels = finder.levels(t)
+            below, above = levels[levels < c[t]], levels[levels > c[t]]
+            if len(below):
+                support[t] = below.max()
+            if len(above):
+                resistance[t] = above.min()
         stop, target = np.full(T, np.nan), np.full(T, np.nan)
         exits = sim.fills.exit.numpy()
         for x in sim.trades:

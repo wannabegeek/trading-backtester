@@ -246,17 +246,24 @@ def test_simulation_cache_checks_identity(walk):
     assert s.simulation(walk.window(0, len(walk))) is not a
 
 
-# Wammie/Moolah and Last Kiss query zones at nearly every bar; ZoneFinder's per-bar cost
-# (mostly the density confidence) makes them ~8 s here. Open: needs a faster ZoneFinder.
-SLOW = pytest.mark.xfail(strict=True, reason="zone query at every bar is too slow")
+SPEED_BUILDERS = {
+    "kangaroo_tail": lambda z: KangarooTail(z, 1.5),
+    "big_shadow": lambda z: BigShadow(z, 7),
+    "wammie_moolah": lambda z: WammieMoolah(z, 5),
+    "last_kiss": lambda z: LastKiss(z, 5),
+    "big_belt": lambda z: BigBelt(z, 1.5),
+    "trendy_kangaroo": lambda z: TrendyKangaroo(z, 50),
+}
 
 
-@pytest.mark.parametrize("name", [pytest.param(n, marks=SLOW)
-                                  if n in ("wammie_moolah", "last_kiss") else n
-                                  for n in NAMES])
-def test_speed(name):
-    s = BUILDERS[name]()
+@pytest.mark.parametrize("lookback, confidence, limit", [(480, 0.0, 1.0), (2400, 0.0, 3.0),
+                                                         (2400, 0.4, 3.0)])
+@pytest.mark.parametrize("name", NAMES)
+def test_speed(name, lookback, confidence, limit):
+    """One hourly training window (25k bars) per Global Constraints; zone lookbacks of 20
+    and 100 days."""
+    s = SPEED_BUILDERS[name](ZoneParams(swing=3, lookback=lookback, confidence=confidence))
     m = pattern_walk(25_000 + s.warmup(), seed=2)
     t0 = time.perf_counter()
     backtest_window(s, m, s.warmup(), len(m))
-    assert time.perf_counter() - t0 < 1.0
+    assert time.perf_counter() - t0 < limit

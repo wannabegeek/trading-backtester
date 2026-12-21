@@ -13,10 +13,11 @@ def finder_for(m, **kw):
     return ZoneFinder(h, lo, c, a, ZoneParams(**kw))
 
 
-def flat_finder(high, low, close, atr_value=1.0, **kw):
+def flat_finder(high, low, close, atr_value=1.0, with_confidence=False, **kw):
     n = len(close)
     return ZoneFinder(np.asarray(high, float), np.asarray(low, float),
-                      np.asarray(close, float), np.full(n, atr_value), ZoneParams(**kw))
+                      np.asarray(close, float), np.full(n, atr_value), ZoneParams(**kw),
+                      with_confidence=with_confidence)
 
 
 def test_swing_points_need_k_bars_each_side():
@@ -87,7 +88,7 @@ def _lingering_setup(**kw):
 
 
 def test_lingering_zone_has_higher_confidence():
-    zs = {round(z.level): z for z in _lingering_setup().at(190)}
+    zs = {round(z.level): z for z in _lingering_setup(with_confidence=True).at(190)}
     assert zs[9].confidence > zs[19].confidence
     assert all(0.0 <= z.confidence <= 1.0 for z in zs.values())
 
@@ -99,7 +100,7 @@ def test_use_density_false_keeps_low_confidence_zones():
 
 def test_confidence_threshold_drops_zones():
     base = _lingering_setup(confidence=0.0).at(190)
-    kept = _lingering_setup(confidence=0.5).at(190)
+    kept = _lingering_setup(confidence=0.5, with_confidence=True).at(190)
     assert len(kept) < len(base)
     assert all(z.confidence >= 0.5 for z in kept)
 
@@ -134,3 +135,91 @@ def test_zone_finder_is_fast():
     for t in ts:
         f.at(int(t))
     assert time.perf_counter() - t0 < 0.5
+
+
+# ---- lazy, truncated density vs the straightforward one ----------------------------
+
+def reference_zones(f: ZoneFinder, t: int) -> list[Zone]:
+    """The zones at t with the full (untruncated) density, always computed."""
+    p, a = f.params, f.atr[t]
+    if not np.isfinite(a) or a <= 0:
+        return []
+    keep = (f._idx > t - p.lookback) & (f._idx <= t - p.swing)
+    prices = np.sort(f._price[keep])
+    if len(prices) == 0:
+        return []
+    tol = p.tol * a
+    clusters = [c for c in np.split(prices, np.flatnonzero(np.diff(prices) >= tol) + 1)
+                if len(c) >= p.touches]
+    if not clusters:
+        return []
+    levels = np.array([c.mean() for c in clusters])
+    window = f.close[max(0, t - p.lookback + 1):t + 1]
+    h = p.bandwidth * a
+
+    def density(x):
+        z = (window[None, :] - x[:, None]) / h
+        return np.exp(-0.5 * z * z).mean(axis=1)
+
+    peak = density(np.linspace(window.min(), window.max(), ZoneFinder.GRID)).max()
+    conf = np.clip(density(levels) / peak, 0.0, 1.0)
+    return [Zone(float(lv), float(lv - tol / 2), float(lv + tol / 2), len(c), float(cf))
+            for c, lv, cf in zip(clusters, levels, conf, strict=True)
+            if not (p.use_density and cf < p.confidence)]
+
+
+def _same(got, want, confidence):
+    assert [(z.level, z.low, z.high, z.touches) for z in got] == \
+        [(z.level, z.low, z.high, z.touches) for z in want]
+    for g, w in zip(got, want, strict=True):
+        if confidence:
+            assert abs(g.confidence - w.confidence) <= 1e-12
+        else:
+            assert g.confidence is None
+
+
+def test_lazy_truncated_density_matches_reference():
+    m = random_walk(3000, seed=5)
+    h, lo, c = (x.numpy() for x in (m.high, m.low, m.close))
+    a = atr(m.high, m.low, m.close).numpy()
+    ts = range(0, 3000, 5)
+    for kw in ({"confidence": 0.0}, {"confidence": 0.3}, {"confidence": 0.6, "bandwidth": 0.1},
+               {"confidence": 0.5, "use_density": False}, {"lookback": 600, "confidence": 0.4},
+               {"confidence": 0.8, "bandwidth": 1.0}, {"confidence": 0.1, "tol": 1.5}):
+        params = ZoneParams(swing=3, **{"lookback": 150, **kw})
+        lazy = ZoneFinder(h, lo, c, a, params)
+        full = ZoneFinder(h, lo, c, a, params, with_confidence=True)
+        for t in ts:
+            want = reference_zones(full, t)
+            _same(full.at(t), want, True)
+            _same(lazy.at(t), want, False)
+
+
+def test_confidence_filter_drops_some_zones_on_random_data():
+    m = random_walk(3000, seed=5)
+    f = finder_for(m, swing=3, lookback=150, confidence=0.5)
+    g = finder_for(m, swing=3, lookback=150)
+    assert sum(len(f.at(t)) for t in range(200, 3000, 7)) < \
+        sum(len(g.at(t)) for t in range(200, 3000, 7))
+
+
+def test_peak_search_equals_full_grid():
+    from backtester.patterns.zones import _density, _peak
+    rng = np.random.default_rng(3)
+    for _ in range(300):
+        n = int(rng.integers(1, 3000))
+        window = np.sort(np.cumsum(rng.normal(0, 1, n)) + rng.normal(0, 0.1, n))
+        h = float(rng.uniform(0.05, 3.0))
+        grid = np.linspace(window[0], window[-1], ZoneFinder.GRID)
+        assert _peak(window, h, ZoneFinder.GRID) == _density(window, grid, h).max()
+
+
+def test_density_of_one_point_equals_batch():
+    from backtester.patterns.zones import _density
+    rng = np.random.default_rng(4)
+    for _ in range(200):
+        window = np.sort(rng.normal(0, 1, int(rng.integers(1, 2000))))
+        x = rng.normal(0, 2, 5)
+        h = float(rng.uniform(0.01, 2.0))
+        batch = _density(window, x, h)
+        assert [_density(window, x[i:i + 1], h)[0] for i in range(5)] == batch.tolist()

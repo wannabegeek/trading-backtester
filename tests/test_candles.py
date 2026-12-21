@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 from backtester.indicators import atr
@@ -34,7 +35,10 @@ def stub(zone, lookback=60):
     return SimpleNamespace(
         params=ZoneParams(lookback=lookback),
         at=lambda t: [zone],
-        containing=lambda t, p: zone if zone.low <= p <= zone.high else None)
+        containing=lambda t, p: zone if zone.low <= p <= zone.high else None,
+        first=lambda t, accept, reverse=False, near=None: zone if accept(zone) else None,
+        zones_near=lambda t, near: [zone],
+        keep=lambda t, zones: zones)
 
 
 # ---- Kangaroo Tail --------------------------------------------------------------
@@ -196,3 +200,32 @@ def test_detectors_only_use_bars_up_to_t():
         early = [cd for cd in a[name] if cd.bar <= k]
         assert early, name
         assert early == [cd for cd in b[name] if cd.bar <= k], name
+
+
+# ---- prefilters: the vectorised bar filters never drop a pattern ---------------------
+
+def _walk_arrays(seed):
+    from tests.test_pattern_strategies import pattern_walk
+    m = pattern_walk(3000, seed=seed)
+    o, h, lo, c = (x.numpy() for x in (m.open, m.high, m.low, m.close))
+    return o, h, lo, c, atr(m.high, m.low, m.close).numpy()
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+@pytest.mark.parametrize("zp", [dict(swing=3, lookback=60), dict(swing=2, lookback=200, tol=1.2),
+                                dict(swing=5, lookback=120, tol=0.1, touches=3),
+                                dict(swing=3, lookback=150, confidence=0.4)])
+def test_prefiltered_wammie_and_kiss_match_full_scan(seed, zp):
+    from backtester.patterns.candles import _kiss, _run, _wammie
+    o, h, lo, c, a = _walk_arrays(seed)
+    f = ZoneFinder(h, lo, c, a, ZoneParams(**zp))
+    for gap_min in (3, 10):
+        got = wammie_moolah(o, h, lo, c, a, f, gap_min=gap_min)
+        want = _run(_wammie, o, h, lo, c, a, f, gap_min=gap_min, bounce=1.0, buffer=0.1,
+                    prefilter=False)
+        assert got == want and want
+    for kiss_bars in (2, 12):
+        got = last_kiss(o, h, lo, c, a, f, kiss_bars=kiss_bars)
+        want = _run(_kiss, o, h, lo, c, a, f, kiss_bars=kiss_bars, buffer=0.1,
+                    prefilter=False)
+        assert got == want and want
