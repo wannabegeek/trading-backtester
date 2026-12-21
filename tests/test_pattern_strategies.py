@@ -1,0 +1,262 @@
+import math
+import time
+
+import numpy as np
+import pytest
+import torch
+
+from backtester.engine import Market
+from backtester.engine.trades import trade_log
+from backtester.optimise.evaluate import backtest_window
+from backtester.patterns.zones import ZoneParams
+from backtester.strategies import (
+    BigBelt,
+    BigShadow,
+    KangarooTail,
+    LastKiss,
+    TrendyKangaroo,
+    WammieMoolah,
+)
+
+SIG = 0.002
+# Injected candles in the long view, as offsets from the open in units of r:
+# (open, high, low, close). Shorts mirror them.
+SHAPES = {
+    1: (0.0, 0.1, -0.9, 0.05),     # kangaroo tail: long lower tail, body at the top
+    2: (0.0, 0.6, -0.5, 0.5),      # big shadow: engulfs the bar before, closes near its high
+    3: (-0.25, 0.75, -0.27, 0.7),  # big belt: gaps down, opens at its low, runs up
+}
+
+
+def pattern_walk(n=3000, seed=0, scale=1.1, inject=0.06) -> Market:
+    """An hourly random walk with realistic wicks and occasional injected pattern candles.
+
+    Each bar opens at the previous close; ordinary bars get exponential wicks on both
+    sides. A fraction ``inject`` of bars is replaced by a kangaroo tail, an engulfing
+    (big shadow) bar or a gapping big belt, each 4-7 typical moves in size.
+    """
+    rng = np.random.default_rng(seed)
+    ret = rng.normal(0, SIG, n)
+    up, down = rng.exponential(0.6 * SIG, n), rng.exponential(0.6 * SIG, n)
+    kind = np.where(rng.random(n) < inject, rng.integers(1, 4, n), 0)
+    kind[:2] = 0
+    sign = rng.choice([-1, 1], n)
+    size = rng.uniform(4, 7, n)
+    o, h, lo, c = (np.empty(n) for _ in range(4))
+    prev = scale
+    for t in range(n):
+        if kind[t]:
+            v = prev + sign[t] * prev * SIG * size[t] * np.array(SHAPES[kind[t]])
+            o[t], c[t] = v[0], v[3]
+            h[t], lo[t] = v[1:3].max(), v[1:3].min()
+        else:
+            o[t], c[t] = prev, prev * math.exp(ret[t])
+            h[t] = max(o[t], c[t]) * (1 + up[t])
+            lo[t] = min(o[t], c[t]) * (1 - down[t])
+        prev = c[t]
+    ts = np.datetime64("2024-01-08T00:00", "us") + np.arange(n) * np.timedelta64(1, "h")
+    f = lambda a: torch.tensor(a, dtype=torch.float64)  # noqa: E731
+    return Market("TEST", "1h", ts, f(o), f(h), f(lo), f(c),
+                  torch.full((n,), 1e-4 * scale, dtype=torch.float64))
+
+
+ZONE = ZoneParams(swing=3, lookback=60)
+BUILDERS = {
+    "kangaroo_tail": lambda **kw: KangarooTail(ZONE, 1.5, **kw),
+    "big_shadow": lambda **kw: BigShadow(ZONE, 7, **kw),
+    "wammie_moolah": lambda **kw: WammieMoolah(ZONE, 5, **kw),
+    "last_kiss": lambda **kw: LastKiss(ZONE, 5, **kw),
+    "big_belt": lambda **kw: BigBelt(ZONE, 1.5, **kw),
+    "trendy_kangaroo": lambda **kw: TrendyKangaroo(ZONE, 50, **kw),
+}
+NAMES = list(BUILDERS)
+
+
+@pytest.fixture(scope="module")
+def walk():
+    return pattern_walk()
+
+
+def hard(strategy, market):
+    return strategy.positions(market).numpy()
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_name_matches(name):
+    assert BUILDERS[name]().name == name
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_no_look_ahead(name, walk):
+    other = pattern_walk(seed=7)
+    k = 2000
+    s = BUILDERS[name]()
+    spliced = Market(
+        walk.instrument, walk.timeframe, walk.timestamps,
+        *(torch.cat([getattr(walk, f)[:k + 1], getattr(other, f)[k + 1:]
+                     * (walk.close[k] / other.close[k])])
+          for f in ("open", "high", "low", "close")),
+        walk.spread_open)
+    a, b = s.simulation(walk), s.simulation(spliced)
+    assert np.array_equal(a.positions[:k], b.positions[:k])
+    assert a.positions[:k].any()
+    early = lambda sim: [(x.setup_bar, x.direction, x.stop, x.target)  # noqa: E731
+                         for x in sim.trades if x.setup_bar <= k]
+    assert early(a) == early(b) and early(a)
+    done = lambda sim: [x for x in sim.trades if 0 <= x.exit_bar <= k]  # noqa: E731
+    assert done(a) == done(b)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_positions_hard_flat_through_warmup(name, walk):
+    s = BUILDERS[name]()
+    p = hard(s, walk)
+    assert s.warmup() > 0
+    assert not p[:s.warmup()].any()
+    assert p.any()
+    assert set(np.unique(p)) <= {-1.0, 0.0, 1.0}
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_soft_raises(name, walk):
+    with pytest.raises(NotImplementedError):
+        BUILDERS[name]().positions(walk, soft=True)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_trades_respect_stop_and_target(name, walk):
+    sim = BUILDERS[name]().simulation(walk)
+    o = walk.open.numpy()
+    closed = [x for x in sim.trades if x.exit_bar >= 0]
+    assert closed
+    for x in closed:
+        assert x.exit in (x.stop, x.target, o[x.exit_bar])
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_targets_at_least_min_rr(name, walk):
+    for min_rr in (1.0, 1.5):
+        setups, _ = BUILDERS[name](min_rr=min_rr).setups(walk)
+        assert setups
+        for x in setups:
+            assert abs(x.target - x.entry) >= min_rr * abs(x.entry - x.stop) - 1e-12
+
+
+@pytest.mark.parametrize("name", ["kangaroo_tail", "big_shadow", "big_belt"])
+def test_use_zones_false_trades_at_least_as_often(name, walk):
+    zoned = BUILDERS[name]()
+    anywhere = BUILDERS[name](use_zones=False)
+    assert len(anywhere.simulation(walk).trades) >= len(zoned.simulation(walk).trades)
+    assert len(anywhere.setups(walk)[0]) > len(zoned.setups(walk)[0])
+
+
+@pytest.mark.parametrize("name", ["wammie_moolah", "last_kiss"])
+def test_zone_defined_patterns_refuse_use_zones_false(name):
+    with pytest.raises(ValueError):
+        BUILDERS[name](use_zones=False)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_long_only(name, walk):
+    p = hard(BUILDERS[name](long_only=True), walk)
+    assert p.min() >= 0 and p.max() == 1
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_price_scale_invariance(name, walk):
+    big = Market(walk.instrument, walk.timeframe, walk.timestamps,
+                 *(getattr(walk, f) * 100 for f in ("open", "high", "low", "close",
+                                                     "spread_open")))
+    assert np.array_equal(hard(BUILDERS[name](), walk), hard(BUILDERS[name](), big))
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_execution_matches_trade_list(name, walk):
+    s = BUILDERS[name]()
+    start, end = 1000, 2500
+    lo, hi = start - s.warmup(), end + 2
+    window = walk.window(lo, hi)
+    sim = s.simulation(window)
+    log = trade_log(backtest_window(s, walk, start, end))
+    n = hi - start - 2  # decisions scored
+    want_entry, want_exit = [], []
+    for x in sim.trades:
+        assert x.entry_bar - 1 >= start - lo
+        if x.entry_bar - 1 - (start - lo) >= n:
+            continue  # entered after the last scored decision
+        want_entry.append(x.entry)
+        intrabar = x.exit_bar >= 0 and not np.isnan(sim.fills.exit[x.exit_bar].item())
+        last_held = (x.exit_bar if intrabar else x.exit_bar - 1) if x.exit_bar >= 0 else hi - lo
+        # the log closes a trade only if a scored decision after it is flat
+        want_exit.append(x.exit if last_held - (start - lo) < n else math.nan)
+    assert len(log) == len(want_entry) > 0
+    assert log["entry_price"].to_list() == want_entry
+    np.testing.assert_array_equal(log["exit_price"].to_numpy(), np.array(want_exit))
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_indicator_lines_present(name, walk):
+    s = BUILDERS[name]()
+    lines = s.indicators(walk)
+    assert set(lines) == {"support", "resistance", "stop", "target"}
+    for line in lines.values():
+        assert line.values.shape == (len(walk),) and not line.panel
+    assert lines["support"].group == lines["resistance"].group == "zone"
+    assert lines["stop"].dash and lines["target"].dash
+    c = walk.close.numpy()
+    sup, res = lines["support"].values.numpy(), lines["resistance"].values.numpy()
+    assert np.isfinite(sup).any() and np.isfinite(res).any()
+    assert (sup[np.isfinite(sup)] < c[np.isfinite(sup)]).all()
+    assert (res[np.isfinite(res)] > c[np.isfinite(res)]).all()
+    held = np.concatenate([[0.0], hard(s, walk)[:-1]]) != 0  # position held in each bar
+    stop = lines["stop"].values.numpy()
+    assert np.array_equal(np.isfinite(stop), held)
+    assert np.array_equal(np.isfinite(lines["target"].values.numpy()), held)
+
+
+def test_describe_flat_and_rounded():
+    d = TrendyKangaroo(ZoneParams(swing=3, lookback=60, tol=0.12345), 50.123456,
+                       trend="htf_ema", htf_bars=4).describe()
+    assert d["tol"] == 0.123 and d["trend_period"] == 50.123 and d["trend"] == "htf_ema"
+    assert d["swing"] == 3 and d["use_zones"] is True and d["target_r"] == 2.0
+    assert all(not isinstance(v, dict) for v in d.values())
+
+
+def test_trendy_kangaroo_warmup():
+    z = ZoneParams(swing=3, lookback=60)
+    assert TrendyKangaroo(z, 50).warmup() == 60 + 3 + 150
+    assert TrendyKangaroo(z, 50.5, trend="zlema").warmup() == 60 + 3 + 152
+    assert TrendyKangaroo(z, 50, trend="htf_ema", htf_bars=4).warmup() == 60 + 3 + 600
+    with pytest.raises(ValueError):
+        TrendyKangaroo(z, 50, trend="sma")
+
+
+def test_trendy_kangaroo_trades_with_the_trend(walk):
+    from backtester.patterns.trend import trend_direction
+    s = TrendyKangaroo(ZONE, 50)
+    trend = trend_direction(walk.timestamps, walk.close.numpy(), "1h", kind="ema", period=50)
+    setups, _ = s.setups(walk)
+    assert setups and all(trend[x.bar] == x.direction for x in setups)
+
+
+def test_simulation_cache_checks_identity(walk):
+    s = BUILDERS["kangaroo_tail"]()
+    a = s.simulation(walk)
+    assert s.simulation(walk) is a
+    assert s.simulation(walk.window(0, len(walk))) is not a
+
+
+# Wammie/Moolah and Last Kiss query zones at nearly every bar; ZoneFinder's per-bar cost
+# (mostly the density confidence) makes them ~8 s here. Open: needs a faster ZoneFinder.
+SLOW = pytest.mark.xfail(strict=True, reason="zone query at every bar is too slow")
+
+
+@pytest.mark.parametrize("name", [pytest.param(n, marks=SLOW)
+                                  if n in ("wammie_moolah", "last_kiss") else n
+                                  for n in NAMES])
+def test_speed(name):
+    s = BUILDERS[name]()
+    m = pattern_walk(25_000 + s.warmup(), seed=2)
+    t0 = time.perf_counter()
+    backtest_window(s, m, s.warmup(), len(m))
+    assert time.perf_counter() - t0 < 1.0

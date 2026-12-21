@@ -2,6 +2,15 @@
 
 from backtester.strategies.base import BuyAndHold, IndicatorLine, Strategy
 from backtester.strategies.ema_crossover import EMACrossover
+from backtester.strategies.patterns import (
+    BigBelt,
+    BigShadow,
+    KangarooTail,
+    LastKiss,
+    PatternStrategy,
+    TrendyKangaroo,
+    WammieMoolah,
+)
 from backtester.strategies.rules import (
     BollingerReversion,
     DonchianBreakout,
@@ -9,5 +18,6 @@ from backtester.strategies.rules import (
     RSIReversion,
 )
 
-__all__ = ["BollingerReversion", "BuyAndHold", "DonchianBreakout", "EMACrossover",
-           "IndicatorLine", "MACDCrossover", "RSIReversion", "Strategy"]
+__all__ = ["BigBelt", "BigShadow", "BollingerReversion", "BuyAndHold", "DonchianBreakout",
+           "EMACrossover", "IndicatorLine", "KangarooTail", "LastKiss", "MACDCrossover",
+           "PatternStrategy", "RSIReversion", "Strategy", "TrendyKangaroo", "WammieMoolah"]
