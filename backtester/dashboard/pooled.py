@@ -14,18 +14,20 @@ import numpy as np
 import polars as pl
 import torch
 
-from backtester.dashboard.compare import _setup, luck_threshold
+from backtester.dashboard.compare import _setup, fixed_params, luck_threshold
 from backtester.engine import BacktestResult
 from backtester.metrics.deflated import probabilistic_sharpe, return_moments
 from backtester.tracking.runs import RunInfo, load_artifact_csv
 
-Key = tuple[str, str, str, str]
+Key = tuple[str, str, str, str, str]  # strategy, method, timeframe, setup, params
 NAN = float("nan")
 
 
 def pool_key(run: RunInfo) -> Key:
-    """Runs pool together when strategy, method, timeframe and set-up (controls) agree."""
-    return (run.strategy, run.method, run.timeframe, _setup(run.params))
+    """Runs pool together when strategy, method, timeframe, the searched ranges and every
+    fixed setting (bar ``bars_per_day``, which the timeframe sets) agree."""
+    return (run.strategy, run.method, run.timeframe, _setup(run.params),
+            fixed_params(run.params))
 
 
 def latest_per_pair(runs: list[RunInfo]) -> dict[Key, list[RunInfo]]:
@@ -121,6 +123,7 @@ def pooled_table(all_runs: list[RunInfo]) -> pl.DataFrame:
         s = pooled_summary(runs, all_runs)
         rows.append({
             "Strategy": key[0], "Method": key[1], "Timeframe": key[2], "Setup": key[3],
+            "Params": key[4],
             "Pairs": s["pairs"], "Positive pairs": s["positive_pairs"],
             "Pooled Sharpe": s["sharpe"], "P(Sharpe > 0)": s["psr"], "Deflated": s["deflated"],
             "Trades": s["trades"], "Beats random": s["beats_random"],

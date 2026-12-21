@@ -50,7 +50,7 @@ event = st.dataframe(
 rows = event.selection.rows
 if rows:
     row = shown.row(rows[0], named=True)
-    key = (row["Strategy"], row["Method"], row["Timeframe"], row["Setup"])
+    key = (row["Strategy"], row["Method"], row["Timeframe"], row["Setup"], row["Params"])
     pair_runs = latest_per_pair(found)[key]
     st.subheader(f"{key[0]} {key[2]}: per pair")
     st.dataframe(pair_table(pair_runs).drop("run_id"), hide_index=True, width="stretch",

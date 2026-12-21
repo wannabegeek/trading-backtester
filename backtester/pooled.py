@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeframe:
         shown = shown.filter(pl.col("Timeframe") == args.timeframe)
     with pl.Config(tbl_rows=100, tbl_cols=-1, tbl_width_chars=250, fmt_str_lengths=80):
-        print(shown)
+        print(shown.drop("Params"))
         if args.strategy and args.timeframe:
             for key, pair_runs in latest_per_pair(runs).items():
                 if key[0] == args.strategy and key[2] == args.timeframe:

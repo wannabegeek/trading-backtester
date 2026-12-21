@@ -131,8 +131,9 @@ def test_controls_pool_separately(env):
     runs = list_runs(env["settings"])
     latest = pooled.latest_per_pair(runs)
     assert len(latest) == 2
-    control = next(k for k in latest if "use density" not in k[3])
-    assert "use density" in key_of(env["runs"])[3]
+    # the default (density on) is not shown; switching it off is
+    control = next(k for k in latest if "no density" in k[3])
+    assert "density" not in key_of(env["runs"])[3]
     assert [r.instrument for r in latest[control]] == ["EURUSD"]
     table = pooled.pooled_table(runs)
     assert table.height == 2
@@ -192,3 +193,66 @@ def test_pooled_equity_chart_draws_the_compounded_net(env):
     fig = charts.equity_chart(pooled.pooled_result(df), None, title="t", name="Pooled")
     assert len(fig.data) == 1
     assert fig.data[0].y[-1] == pytest.approx(np.prod(1 + df["net"].to_numpy()))
+
+
+# ---- set-ups tell runs apart (F1) ----------------------------------------------------
+
+def _run_with_space(base, overrides, run_id, strategy="trendy_kangaroo"):
+    from dataclasses import replace
+
+    from backtester.optimise.search import make_space
+    space = make_space(strategy, {"bars_per_day": "6", **overrides}).describe()
+    params = {**{k: v for k, v in base.params.items() if not k.startswith("space_")},
+              "strategy": strategy, **{f"space_{k}": str(v) for k, v in space.items()}}
+    return replace(base, run_id=run_id, params=params)
+
+
+TRENDY_VARIANTS = [{}, {"trend": "htf_ema"}, {"max_hold": "5"}, {"size_mult": "2.5"}]
+
+
+def test_trendy_variants_have_distinct_setups_and_pool_keys(env):
+    from dataclasses import replace
+
+    from backtester.dashboard.compare import _setup
+    base = env["runs"][0]
+    runs = [_run_with_space(base, o, str(i)) for i, o in enumerate(TRENDY_VARIANTS)]
+    setups = [_setup(r.params) for r in runs]
+    assert len(set(setups)) == 4
+    assert len({pooled.pool_key(r) for r in runs}) == 4
+    default, htf, hold, size = setups
+    assert "trend ema" not in default and "max hold" not in default and "size mult" not in default
+    assert "trend htf_ema" in htf and "trend period 10-50" in htf
+    assert "max hold 5" in hold and "size mult 2.5" in size
+    assert "trend period 20-200" in default and "bars per day" not in default
+    # one pooled row per set-up, not one mixed row
+    two = [_run_with_space(base, o, f"{i}b") for i, o in enumerate(TRENDY_VARIANTS[:2])]
+    two = [replace(r, params={**r.params, "instrument": "USDJPY"}) for r in two]
+    latest = pooled.latest_per_pair(runs + two)
+    assert len(latest) == 4
+    assert sorted(len(v) for v in latest.values()) == [1, 1, 2, 2]
+
+
+def test_setup_names_switched_off_controls_and_drops_unsearched_ranges(env):
+    from backtester.dashboard.compare import _setup
+    base = env["runs"][0]
+    r = _run_with_space(base, {"use_density": "false", "use_zones": "false"}, "x",
+                        strategy="kangaroo_tail")
+    text = _setup(r.params)
+    assert "no density" in text and "no zones" in text
+    assert "bandwidth" not in text and "confidence" not in text
+    assert "zone days 20-250" in text and "long/short" in text
+    on = _setup(_run_with_space(base, {}, "y", strategy="kangaroo_tail").params)
+    assert "bandwidth 0.1-1" in on and "zones" not in on and "density" not in on
+
+
+def test_pool_key_uses_every_fixed_param_not_just_the_display(env):
+    from backtester.dashboard.compare import _setup
+    base = env["runs"][0]
+    a = _run_with_space(base, {"buffer": "0.2"}, "a", strategy="kangaroo_tail")
+    b = _run_with_space(base, {"buffer": "0.2000001"}, "b", strategy="kangaroo_tail")
+    assert _setup(a.params) == _setup(b.params)  # both read "buffer 0.2"
+    assert pooled.pool_key(a) != pooled.pool_key(b)
+    # bars_per_day is the timeframe's business, not the set-up's
+    c = _run_with_space(base, {"buffer": "0.2", "bars_per_day": "24"}, "c",
+                        strategy="kangaroo_tail")
+    assert pooled.pool_key(a) == pooled.pool_key(c)
