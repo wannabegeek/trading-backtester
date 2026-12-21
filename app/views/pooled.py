@@ -6,6 +6,7 @@ import streamlit as st
 from backtester.dashboard import charts
 from backtester.dashboard.app_state import runs
 from backtester.dashboard.pooled import (
+    UNIVERSE,
     latest_per_pair,
     pair_table,
     pooled_result,
@@ -32,7 +33,8 @@ shown = shown.with_columns(
 st.caption("The latest run of each pair, out of sample only, combined into an equal-weight "
            "portfolio (a pair that is not trading contributes zero). **Deflated** counts every "
            "logged run. A reserve candidate is deflated 95% or better and positive on most "
-           "pairs. Select a row for the per-pair breakdown and the pooled equity curve.")
+           f"pairs run and on at least {UNIVERSE // 2 + 1} of the {UNIVERSE} majors. Select a "
+           "row for the per-pair breakdown and the pooled equity curve.")
 event = st.dataframe(
     shown, key="pooled_table", on_select="rerun", selection_mode="single-row",
     hide_index=True, width="stretch", height="content",

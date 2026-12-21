@@ -103,7 +103,7 @@ def test_summary_counts_and_candidate_rule(env):
     bench = luck_threshold(env["runs"]) / math.sqrt(ppy)
     assert s["deflated"] == pytest.approx(
         probabilistic_sharpe(m["sharpe"], bench, 5, m["skew"], m["kurtosis"]))
-    assert s["candidate"] is (s["deflated"] >= 0.95)  # both pairs positive
+    assert s["candidate"] is False  # both pairs positive, but only 2 of the 7 majors
 
 
 def test_candidate_needs_deflated_and_most_pairs_positive(tmp_path):
@@ -113,16 +113,38 @@ def test_candidate_needs_deflated_and_most_pairs_positive(tmp_path):
                     f'access_log = "{tmp_path / "data" / "holdout.jsonl"}"\n')
     settings = load_settings(toml)
     strong = 0.001 + 0.0004 * np.sin(np.arange(400))
-    log_run(settings, "EURUSD", strong, sharpe=2.0, start_time=1_000)
-    log_run(settings, "GBPUSD", strong, sharpe=2.0, start_time=2_000)
-    log_run(settings, "USDJPY", strong, sharpe=-0.1, start_time=3_000)
+    pairs = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD"]
+    for i, pair in enumerate(pairs):
+        log_run(settings, pair, strong, sharpe=-0.1 if pair == "USDCAD" else 2.0,
+                start_time=1_000 * (i + 1))
     runs = list_runs(settings)
+    assert pooled.UNIVERSE == 7
     s = pooled.pooled_summary(runs[:], runs)
-    assert s["deflated"] >= 0.95 and s["positive_pairs"] == 2 and s["candidate"] is True
-    # drop to one positive pair out of three: no longer a majority
+    assert s["deflated"] >= 0.95 and s["positive_pairs"] == 4 and s["candidate"] is True
+    # three of four run pairs positive is most pairs run, but not most of the 7 majors
     runs2 = [r for r in runs if r.instrument != "GBPUSD"]
     s2 = pooled.pooled_summary(runs2, runs)
-    assert s2["pairs"] == 2 and s2["positive_pairs"] == 1 and s2["candidate"] is False
+    assert s2["deflated"] >= 0.95
+    assert s2["pairs"] == 4 and s2["positive_pairs"] == 3 and s2["candidate"] is False
+    # four positive of seven but not most of the pairs run is not a candidate either
+    for pair in ("NZDUSD", "USDCHF"):
+        log_run(settings, pair, strong, sharpe=-0.1, start_time=9_000)
+    runs3 = list_runs(settings)
+    log_run(settings, "EURGBP", strong, sharpe=-0.1, start_time=9_500)
+    runs4 = list_runs(settings)
+    s3 = pooled.pooled_summary(runs3, runs3)
+    assert (s3["pairs"], s3["positive_pairs"]) == (7, 4) and s3["deflated"] >= 0.95
+    assert s3["candidate"] is True
+    s4 = pooled.pooled_summary(runs4, runs4)
+    assert (s4["pairs"], s4["positive_pairs"], s4["candidate"]) == (8, 4, False)
+
+
+def test_pairs_shown_out_of_the_universe(env, monkeypatch, capsys):
+    table = pooled.pooled_table(env["runs"])
+    assert table["Pairs"].to_list() == ["2 of 7"]
+    monkeypatch.setenv("BACKTESTER_SETTINGS", str(env["toml"]))
+    assert pooled_cli.main([]) == 0
+    assert "2 of 7" in capsys.readouterr().out
 
 
 def test_controls_pool_separately(env):

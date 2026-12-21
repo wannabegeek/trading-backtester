@@ -19,6 +19,8 @@ from backtester.engine import BacktestResult
 from backtester.metrics.deflated import probabilistic_sharpe, return_moments
 from backtester.tracking.runs import RunInfo, load_artifact_csv
 
+UNIVERSE = 7  # the FX majors studied: a candidate must be positive on most of them
+
 Key = tuple[str, str, str, str, str]  # strategy, method, timeframe, setup, params
 NAN = float("nan")
 
@@ -112,7 +114,8 @@ def pooled_summary(runs: list[RunInfo], all_runs: list[RunInfo]) -> dict[str, An
             out["psr"] = probabilistic_sharpe(m["sharpe"], 0.0, m["n"], m["skew"], m["kurtosis"])
             out["deflated"] = probabilistic_sharpe(m["sharpe"], bench, m["n"], m["skew"],
                                                    m["kurtosis"])
-    out["candidate"] = bool(out["deflated"] >= 0.95 and out["positive_pairs"] > pairs / 2)
+    out["candidate"] = bool(out["deflated"] >= 0.95 and out["positive_pairs"] > pairs / 2
+                            and out["positive_pairs"] > UNIVERSE / 2)
     return out
 
 
@@ -124,7 +127,7 @@ def pooled_table(all_runs: list[RunInfo]) -> pl.DataFrame:
         rows.append({
             "Strategy": key[0], "Method": key[1], "Timeframe": key[2], "Setup": key[3],
             "Params": key[4],
-            "Pairs": s["pairs"], "Positive pairs": s["positive_pairs"],
+            "Pairs": f"{s['pairs']} of {UNIVERSE}", "Positive pairs": s["positive_pairs"],
             "Pooled Sharpe": s["sharpe"], "P(Sharpe > 0)": s["psr"], "Deflated": s["deflated"],
             "Trades": s["trades"], "Beats random": s["beats_random"],
             "Candidate": s["candidate"],
