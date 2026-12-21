@@ -12,6 +12,8 @@ pip install -e ".[dev]"
 pytest
 ```
 
+Tests that assert wall-clock time carry a `timing` marker and are skipped by default; run them with `pytest -m timing`.
+
 ## Download data
 
 Fetch FX data from Dukascopy (free, no API key). This downloads 1-minute bid/ask candles, builds hourly bars, then 4-hour and daily bars, and prints a quality report:
@@ -115,6 +117,12 @@ python -m backtester.validate EURUSD 4h --space slow_max=400 --space bias_correc
 | `rsi_reversion` | long when RSI < 50 − band, short when RSI > 50 + band, out when RSI is back at 50 | RSI period, band |
 | `bollinger_reversion` | long below the lower Bollinger band, short above the upper, out at the middle | window, width (standard deviations) |
 | `donchian_breakout` | long on a close above the previous N-bar high, short below the N-bar low; out on the opposite M-bar channel (M ≤ N) | entry channel N, exit ratio M/N |
+| `kangaroo_tail` | Naked Forex: one long-tailed candle at a zone; entry through its high (low), stop beyond the tail's tip | zone settings, `size_mult` |
+| `big_shadow` | Naked Forex: a candle that engulfs the previous one, the largest of the last `room` bars, closing near its extreme, at a zone | zone settings, `room` |
+| `wammie_moolah` | Naked Forex: double bottom (top) at a zone, the second touch holding above (below) the first | zone settings, `gap_min` |
+| `last_kiss` | Naked Forex: a close beyond a zone, then a return to it that closes back in the breakout direction | zone settings, `kiss_bars` |
+| `big_belt` | Naked Forex: a gap candle that opens at its extreme and runs at least `size_mult` ATR, at a zone | zone settings, `size_mult` |
+| `trendy_kangaroo` | Naked Forex: a kangaroo tail in the direction of the trend, anywhere (zones only set the target) | zone settings, `trend_period` |
 
 `--space key=value` changes a search setting, such as a range (`slow_max=400`, `window_min=5`) or a flag (`bias_corrected=true`); an unknown key lists the valid ones. `--long-only` works for every strategy.
 
@@ -137,6 +145,44 @@ python -m backtester.validate EURUSD 1h --method gradient --restarts 20 --steps 
 Every backtest step is differentiable: the indicators in their smoothing factors, the engine in the positions, and costs through turnover |pₜ − pₜ₋₁|. From `--restarts` random starting points (default 10), Adam takes `--steps` steps (default 60) maximising the Sharpe ratio of soft positions, tanh of the signal, after costs. Each parameter is mapped into its search range by a sigmoid, so the search never leaves the space Optuna searches. Soft positions only approximate the hard ones that are traded, so each restart's end point is scored with hard positions, as an Optuna trial is, and the best wins. Each restart counts as one trial for the deflated Sharpe.
 
 The rule strategies (RSI, Bollinger, Donchian) have no useful gradient, since their positions are latched states and whole-bar windows, so they're Optuna only. The Compare page has a Method column and filter.
+
+### Naked Forex patterns
+
+Six price-action patterns from *Naked Forex* (Nekritin and Peters), judged like every other strategy: out of sample, against buy-and-hold and random entries, deflated for the trials run. The aim is a verdict ("these patterns beat luck on these pairs" or "they don't"), not a trading tool. The book's patterns only count at support/resistance zones, which its authors draw by eye; here a rule finds them, and it is tuned on each training window like any other parameter.
+
+```bash
+python -m backtester.validate EURUSD 4h --strategy kangaroo_tail
+python -m backtester.validate EURUSD 1h --strategy trendy_kangaroo --space trend=htf_ema
+python -m backtester.validate EURUSD 4h --strategy big_shadow --space use_density=false
+```
+
+**Zones.** A swing high (low) is a bar whose high (low) beats the `swing` bars either side; it is known only `swing` bars later, so nothing looks ahead. Swing points within the last `zone_days` days (converted to bars: 1 for 1d, 6 for 4h, 24 for 1h) are merged when closer than `tol` ATR; a cluster of at least `touches` points is a zone, its band `tol` ATR wide around the mean price. A pattern is "at a zone" when its extreme is inside a band (support below the close for a long, resistance above for a short). All distances are in ATR multiples (Wilder, period 14), never pips, so USDJPY and EURUSD behave alike.
+
+**Confidence.** A zone must also have been lingered at: a Gaussian density of closes (width `bandwidth` ATR) at the zone's level, scaled to 0-1 against the busiest price in the window, must reach `confidence`. It filters trades; it doesn't size them (every trade is size 1). `--space use_density=false` switches it off.
+
+**Orders and exits.** A setup places a stop order at the pattern candle's high (low for a short), live for the next bar only (`entry_bars=1`). The stop sits `buffer` (0.1) ATR beyond the candle's low (high), or beyond the zone's far edge for Last Kiss. The target is the nearest zone at least `min_rr` (1) times the stop distance away, or `target_r` (2) times the stop distance if there is none. A trade that has neither exited after `max_hold` (20) bars exits at the next open. One position at a time. Fills are conservative: a gap through the stop fills at the open (a loss over 1R), a target fills at its price and never better, and a bar containing both stop and target is a stop. Costs are charged on every fill as for the other strategies. Each of these is a field of the search space, so `--space target_r=3` changes it.
+
+| Pattern | Pattern settings |
+|---|---|
+| Kangaroo Tail | range at least `size_mult` (1-3) ATR, body in the top (bottom) third, tip beyond the last `room` (7) bars |
+| Big Shadow | engulfs the previous candle, largest of the last `room` (5-30) bars, closes in the top (bottom) quarter |
+| Wammie / Moolah | two touches of one zone at least `gap_min` (3-30) bars apart |
+| Last Kiss | return to the zone within `kiss_bars` (2-20) bars of the breakout |
+| Big Belt | opens at least 0.05 ATR beyond the previous close and within a tenth of its range of its extreme, range at least `size_mult` (1-3) ATR |
+| Trendy Kangaroo | `size_mult` fixed at 1.5, `trend_period` (20-200) tuned; `--space trend=` chooses the trend measure, one logged run each: `ema` (default), `zlema` (zero-lag EMA, turns sooner) or `htf_ema` (the next timeframe up, completed bars only, buckets on the 17:00 New York session as for resampling) |
+
+Each pattern's tuned dimensions are the zone settings (`tol`, `zone_days`, `swing`, `touches`, `bandwidth`, `confidence`) and its own. Patterns are rare, so these strategies default to `--min-trades 5`, and daily runs to `--validate-years 2` (4h and 1h keep 1). Both can be overridden. They are Optuna only; there is no gradient version.
+
+**Controls.** `--space use_density=false` drops the confidence filter. `--space use_zones=false` drops the zone requirement for entries only (zones still set targets), for Kangaroo Tail, Big Shadow and Big Belt; Wammie/Moolah and Last Kiss are made of zones, so it is an error there. Trendy Kangaroo already trades anywhere. Run a control next to the default and compare them on the Compare page.
+
+**Pooled verdict.** One pair's record says little about a rare pattern, so tuning stays per pair and the verdict pools them: the latest run for each pair of a strategy, timeframe and set-up, out of sample only, combined into an equal-weight portfolio (bar times aligned; a pair that didn't trade, or has no returns, contributes zero). Its Sharpe, P(Sharpe > 0), deflated Sharpe (counting every logged run), trades, mean beats-random and number of positive pairs are shown on the Pooled page and printed with:
+
+```bash
+python -m backtester.pooled                                           # every strategy and timeframe
+python -m backtester.pooled --strategy kangaroo_tail --timeframe 4h   # plus each pair
+```
+
+A pattern is a **reserve candidate** if its pooled deflated Sharpe is at least 95% and it is positive on more than half the pairs. Reserve tests still need an explicit go-ahead.
 
 Every run is logged to MLflow under `data/mlflow/`: one run per walk-forward (set-up, out-of-sample metrics, total trial count, git commit) with a nested run per fold. Browse them with:
 
@@ -161,11 +207,12 @@ streamlit run app/main.py
 
 Pick a logged walk-forward run in the sidebar. The dashboard re-runs the run's folds from their logged parameters (backtests take milliseconds), checks the result against the logged metrics, and warns if the bars or the code have changed since the run.
 
-- **Trades:** candles with the fast and slow EMAs, entry/exit markers and shading while a position is open, for any fold's validation or training window. Switch the chart timeframe, or select a trade in the log to zoom to it.
+- **Trades:** candles with the strategy's indicators (the fast and slow EMAs; for the patterns, the nearest zone above and below and each trade's stop and target), entry/exit markers and shading while a position is open, for any fold's validation or training window. Switch the chart timeframe, or select a trade in the log to zoom to it.
 - **Performance:** the out-of-sample equity curve against buy-and-hold, drawdown, and a monthly-returns heatmap.
 - **Metrics:** Train, Validate and Reserve side by side (Reserve is filled once the run has been tested on it), for all folds or one, plus a per-fold table with the random-entry comparison.
 - **Robustness:** train, validate and buy-and-hold Sharpe per fold; each fold's deflated Sharpe; and a parameter landscape, Sharpe over a regular grid of EMA settings on the fold's training and validation windows, with the chosen settings and Optuna's trials marked.
 - **Compare:** every logged run ranked by out-of-sample Sharpe, deflated for the number of runs tried. Select a row to open that run on the other pages.
+- **Pooled:** each strategy's latest run per pair combined into one equal-weight out-of-sample record: pooled Sharpe, P(Sharpe > 0), deflated Sharpe, trades, beats random, positive pairs and whether it is a reserve candidate. Select a row for the per-pair breakdown and pooled equity curve. Meant for the Naked Forex patterns.
 - **Reserve report:** the run's reserve test, if it has had one: equity and drawdown on the reserve, Train / Validate / Reserve metrics, the trades, every reserve test so far and the reserve access log. It can't run a test.
 
 Bars are loaded through `load_bars`, and reserve results are rebuilt from what the test logged, so the dashboard never loads reserve bars.
