@@ -173,13 +173,13 @@ data/            # local Parquet store (git-ignored)
 4. **Dashboard v1** ✅: Streamlit app (`streamlit run app/main.py`) that replays logged walk-forward runs from MLflow and checks them against the logged metrics; Trades (candles, EMAs, entries/exits, trade log with zoom, timeframe switcher), Performance (OOS equity vs buy-and-hold, drawdown, monthly heatmap) and Metrics (Train / Validate / Reserve, per-fold table) pages.
 5. **Gradient route** ✅: `--method gradient` for EMA crossover and MACD: Adam on soft-position Sharpe after costs over the same search space as Optuna (sigmoid-mapped, so it can't leave it), multi-start, each end point scored with hard positions; logged with method, restarts, steps and lr; Method column on Compare; comparison runs on EURUSD.
 6. **Robustness** ✅: probabilistic and deflated Sharpe ratios (per fold, over its Optuna trials; across runs on the Compare page), every trial logged to MLflow, parameter landscapes on a regular grid for train and validate with plateau and rank-correlation checks, Robustness and Compare dashboard pages.
-7. **Breadth** (in progress): ✅ indicators (SMA, Bollinger, RSI, MACD, ATR, Donchian; checked against pandas); ✅ strategies MACD, RSI reversion, Bollinger reversion, Donchian breakout, with search spaces, `--strategy` / `--space` on `backtester.validate`, and replay, landscapes and indicator panels for any strategy in the dashboard; ⏳ FX majors (GBPUSD, USDJPY, AUDUSD, USDCHF, USDCAD, NZDUSD) downloading; stocks data source not yet chosen.
+7. **Breadth** (in progress): ✅ indicators (SMA, Bollinger, RSI, MACD, ATR, Donchian; checked against pandas); ✅ strategies MACD, RSI reversion, Bollinger reversion, Donchian breakout, with search spaces, `--strategy` / `--space` on `backtester.validate`, and replay, landscapes and indicator panels for any strategy in the dashboard; ⏳ FX majors (GBPUSD, USDJPY, AUDUSD, USDCHF, USDCAD, NZDUSD) downloading, walk-forwards of every strategy and timeframe run as each pair lands; stocks skipped for now (decided 2026-12-21).
 8. **Reserve** (in progress): ✅ `backtester.reserve` (plan without touching the reserve; `--confirm` re-tunes on the window before the cutoff and trades the whole reserve; one test per strategy, instrument and timeframe, repeats need `--again` with a reason and are numbered), logged to MLflow with returns and trades; ✅ Reserve report page and Reserve column on Metrics, rebuilt from the log without loading reserve bars; ⏳ first reserve tests: none run yet.
 
 ## 13. Open decisions
 
 - Which instruments to start with (FX pairs, stocks, or both)?
-- Stocks data provider, and how much hourly history it offers. (FX is decided: Dukascopy first, OANDA demo later.)
+- Stocks data provider, and how much hourly history it offers. Skipped for now (2026-12-21); FX only. (FX: Dukascopy; an OANDA account may not be allowed under work trading restrictions.)
 - Long-only or long/short?
 - Reserve length: 12 or 18 months? Hold back whole instruments as well?
 - Cost assumptions per instrument (spread, commission, swap).
