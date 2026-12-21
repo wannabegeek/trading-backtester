@@ -125,6 +125,19 @@ For each fold, Optuna tunes the strategy's parameters on the training window (ma
 
 Defaults: 4 years of training, 1 year of validation, rolling forward a year at a time (`--anchored` grows the training window instead), and a gap between them of the longest lookback searched (e.g. `slow_max` bars). Indicators warm up on the bars before each window, so every window is traded from its first bar. The validation windows tile the out-of-sample period, so the final table stitches them into one out-of-sample record of the whole tune-then-trade process.
 
+### Gradient search
+
+`--method gradient` tunes `ema_crossover` and `macd` with PyTorch instead of Optuna, over the same search space:
+
+```bash
+python -m backtester.validate EURUSD 4h --strategy macd --method gradient
+python -m backtester.validate EURUSD 1h --method gradient --restarts 20 --steps 100 --lr 0.05
+```
+
+Every backtest step is differentiable: the indicators in their smoothing factors, the engine in the positions, and costs through turnover |pₜ − pₜ₋₁|. From `--restarts` random starting points (default 10), Adam takes `--steps` steps (default 60) maximising the Sharpe ratio of soft positions, tanh of the signal, after costs. Each parameter is mapped into its search range by a sigmoid, so the search never leaves the space Optuna searches. Soft positions only approximate the hard ones that are traded, so each restart's end point is scored with hard positions, as an Optuna trial is, and the best wins. Each restart counts as one trial for the deflated Sharpe.
+
+The rule strategies (RSI, Bollinger, Donchian) have no useful gradient, since their positions are latched states and whole-bar windows, so they're Optuna only. The Compare page has a Method column and filter.
+
 Every run is logged to MLflow under `data/mlflow/`: one run per walk-forward (set-up, out-of-sample metrics, total trial count, git commit) with a nested run per fold. Browse them with:
 
 ```bash

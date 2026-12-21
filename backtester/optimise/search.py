@@ -9,6 +9,7 @@ from typing import Any, ClassVar, Protocol
 
 import numpy as np
 import optuna
+import torch
 
 from backtester.engine import CostModel, Market
 from backtester.metrics import sharpe_ratio
@@ -48,6 +49,7 @@ class _Space:
     """Shared behaviour; subclasses are frozen dataclasses with a ``name``."""
 
     name: ClassVar[str]
+    gradient: ClassVar[bool] = False    # True if the gradient search can tune it
 
     def dimensions(self) -> list[Dim]:
         raise NotImplementedError
@@ -73,6 +75,15 @@ class _Space:
                 raise ValueError(f"bad range for {d.name}: {d.low}..{d.high}")
 
 
+def _num(v: Any) -> Any:
+    """A tensor carrying a gradient as it is (the gradient search), anything else as a float."""
+    return v if isinstance(v, torch.Tensor) and v.requires_grad else float(v)
+
+
+def _at_least_one(v: Any) -> Any:
+    return v.clamp(min=1.0) if isinstance(v, torch.Tensor) else max(1.0, v)
+
+
 @dataclass(frozen=True)
 class EMACrossoverSpace(_Space):
     """Slow period on a log scale, and the fast period as a fraction of it,
@@ -85,6 +96,7 @@ class EMACrossoverSpace(_Space):
     bias_corrected: bool = False
     long_only: bool = False
     name: ClassVar[str] = "ema_crossover"
+    gradient: ClassVar[bool] = True     # has soft positions, so the gradient search works
 
     def __post_init__(self):
         if not 2 < self.slow_min < self.slow_max:
@@ -97,9 +109,9 @@ class EMACrossoverSpace(_Space):
                 Dim("fast_ratio", self.fast_ratio_min, self.fast_ratio_max)]
 
     def from_params(self, params: dict[str, Any]) -> EMACrossover:
-        slow = float(params["slow_period"])
+        slow = _num(params["slow_period"])
         # Periods below 1 bar aren't meaningful for an EMA.
-        fast = max(1.0, float(params["fast_ratio"]) * slow)
+        fast = _at_least_one(_num(params["fast_ratio"]) * slow)
         return EMACrossover(fast, slow, bias_corrected=self.bias_corrected,
                             long_only=self.long_only)
 
@@ -119,6 +131,7 @@ class MACDSpace(_Space):
     signal_max: float = 50.0
     long_only: bool = False
     name: ClassVar[str] = "macd"
+    gradient: ClassVar[bool] = True
 
     def __post_init__(self):
         self._check()
@@ -131,9 +144,9 @@ class MACDSpace(_Space):
                 Dim("signal_period", self.signal_min, self.signal_max, log=True)]
 
     def from_params(self, params: dict[str, Any]) -> MACDCrossover:
-        slow = float(params["slow_period"])
-        return MACDCrossover(max(1.0, float(params["fast_ratio"]) * slow), slow,
-                             float(params["signal_period"]), long_only=self.long_only)
+        slow = _num(params["slow_period"])
+        return MACDCrossover(_at_least_one(_num(params["fast_ratio"]) * slow), slow,
+                             _num(params["signal_period"]), long_only=self.long_only)
 
     def max_lookback(self) -> int:
         return math.ceil(self.slow_max + self.signal_max)

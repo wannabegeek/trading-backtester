@@ -37,10 +37,15 @@ class RunInfo:
         return self.params["strategy"]
 
     @property
+    def method(self) -> str:
+        return self.params.get("method", "optuna")
+
+    @property
     def label(self) -> str:
         when = datetime.fromtimestamp(self.start_time / 1000, UTC).strftime("%Y-%m-%d %H:%M")
         sr = self.metrics.get("oos_sharpe", float("nan"))
-        return (f"{when} · {self.instrument} {self.timeframe} {self.strategy} · "
+        how = " (gradient)" if self.method == "gradient" else ""
+        return (f"{when} · {self.instrument} {self.timeframe} {self.strategy}{how} · "
                 f"{int(self.metrics.get('n_folds', 0))} folds · OOS Sharpe {sr:.2f}")
 
 
@@ -95,3 +100,12 @@ def costs_from_logged(p: dict[str, str]) -> CostModel:
     return CostModel(float(p["commission_bps"]), float(p["slippage_bps"]),
                      float(p["swap_long_annual"]), float(p["swap_short_annual"]),
                      logged_bool(p["use_spread"]))
+
+
+def search_from_logged(p: dict[str, str]):
+    """The run's search settings (runs logged before the gradient route used Optuna)."""
+    from backtester.optimise.runner import SearchSettings
+    if p.get("method", "optuna") == "gradient":
+        return SearchSettings("gradient", restarts=int(p["restarts"]), steps=int(p["steps"]),
+                              lr=float(p["lr"]))
+    return SearchSettings("optuna", n_trials=int(p["n_trials"]))

@@ -5,13 +5,17 @@
     python -m backtester.validate GBPUSD 1d --strategy donchian_breakout --long-only
     python -m backtester.validate EURUSD 4h --strategy ema_crossover --space slow_max=400 \
         --space bias_corrected=true
+    python -m backtester.validate EURUSD 4h --strategy macd --method gradient --restarts 10
 
 Strategies: ema_crossover, macd, rsi_reversion, bollinger_reversion,
 donchian_breakout. ``--space`` overrides a setting of the strategy's search
 space (its ranges, e.g. slow_min / slow_max, and flags); an unknown setting
 is an error that lists the valid ones.
 
-For each fold, Optuna tunes the strategy on the training window and the
+``--method gradient`` tunes by gradient ascent on the soft-position Sharpe
+instead of Optuna (ema_crossover and macd; see backtester.optimise.gradient).
+
+For each fold, the search tunes the strategy on the training window and the
 winner is judged, untouched, on the next window, against buy-and-hold and
 random entries. Loads bars through load_bars, so the locked reserve is
 never touched.
@@ -28,7 +32,8 @@ import optuna
 from backtester.config import load_settings
 from backtester.data import load_bars
 from backtester.engine import CostModel, Market
-from backtester.optimise.runner import WalkForwardResult, walk_forward
+from backtester.optimise.gradient import check_space
+from backtester.optimise.runner import SearchSettings, WalkForwardResult, walk_forward
 from backtester.optimise.search import SPACES, make_space
 from backtester.run import format_table
 from backtester.strategies.base import summarise
@@ -68,7 +73,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--validate-years", type=float, default=1.0)
     p.add_argument("--gap", type=int, help="gap in bars; default: the longest lookback searched")
     p.add_argument("--anchored", action="store_true", help="grow the training window")
+    p.add_argument("--method", choices=["optuna", "gradient"], default="optuna",
+                   help="how each training window is searched (gradient: ema_crossover, macd)")
     p.add_argument("--trials", type=int, default=100, help="Optuna trials per fold")
+    p.add_argument("--restarts", type=int, default=10,
+                   help="gradient: random starting points per fold")
+    p.add_argument("--steps", type=int, default=60, help="gradient: Adam steps per start")
+    p.add_argument("--lr", type=float, default=0.1, help="gradient: Adam learning rate")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--min-trades", type=int, default=10, help="per training window")
     p.add_argument("--random-runs", type=int, default=100)
@@ -89,6 +100,10 @@ def main(argv: list[str] | None = None) -> int:
         overrides["long_only"] = "true"
     try:
         space = make_space(args.strategy, overrides)
+        search = SearchSettings(args.method, n_trials=args.trials, restarts=args.restarts,
+                                steps=args.steps, lr=args.lr)
+        if args.method == "gradient":
+            check_space(space)
     except (ValueError, TypeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -99,14 +114,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     market = Market.from_bars(bars)
     costs = CostModel(args.commission_bps, args.slippage_bps, args.swap_long, args.swap_short)
-    print(f"{space.name} on {market.instrument} {market.timeframe}: {len(market)} bars, "
+    print(f"{space.name} ({args.method}) on {market.instrument} {market.timeframe}: "
+          f"{len(market)} bars, "
           f"{bars['timestamp'].min()} to {bars['timestamp'].max()}")
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     try:
         wf = walk_forward(market, space, costs, train_years=args.train_years,
                           validate_years=args.validate_years, gap_bars=args.gap,
-                          anchored=args.anchored, n_trials=args.trials, seed=args.seed,
+                          anchored=args.anchored, seed=args.seed, search_settings=search,
                           min_trades=args.min_trades, random_runs=args.random_runs, log=print)
     except (ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)

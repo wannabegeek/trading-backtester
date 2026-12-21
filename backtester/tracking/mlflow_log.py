@@ -98,8 +98,9 @@ def log_walk_forward(wf: WalkForwardResult, *, settings: Settings | None = None,
     git = git_state()
 
     first, last = wf.folds[0], wf.folds[-1]
-    parent = client.create_run(exp_id, run_name=f"{wf.instrument} {wf.timeframe} {wf.strategy}",
-                               tags={"strategy": wf.strategy, **git})
+    parent = client.create_run(exp_id, run_name=f"{wf.instrument} {wf.timeframe} {wf.strategy}"
+                               + (" (gradient)" if wf.search.method == "gradient" else ""),
+                               tags={"strategy": wf.strategy, "method": wf.search.method, **git})
     pid = parent.info.run_id
     client.log_batch(pid, params=_params({
         "instrument": wf.instrument, "timeframe": wf.timeframe, "strategy": wf.strategy,
@@ -108,7 +109,7 @@ def log_walk_forward(wf: WalkForwardResult, *, settings: Settings | None = None,
         "swap_long_annual": wf.costs.swap_long_annual,
         "swap_short_annual": wf.costs.swap_short_annual, "use_spread": wf.costs.use_spread,
         "train_years": wf.train_years, "validate_years": wf.validate_years,
-        "gap_bars": wf.gap_bars, "anchored": wf.anchored, "n_trials": wf.n_trials,
+        "gap_bars": wf.gap_bars, "anchored": wf.anchored, **wf.search.describe(),
         "seed": wf.seed, "min_trades": wf.min_trades, "random_runs": wf.random_runs,
         "data_start": _day(first.train_times[0]), "oos_start": _day(first.validate_times[0]),
         "oos_end": _day(last.validate_times[1]),

@@ -41,6 +41,13 @@ class _RuleStrategy(Strategy):
         return torch.tensor(pos, dtype=market.close.dtype)
 
 
+Period = float | torch.Tensor
+
+
+def _float(v: Period) -> float:
+    return float(v.detach()) if isinstance(v, torch.Tensor) else float(v)
+
+
 def _prev(x: torch.Tensor, fill: float) -> np.ndarray:
     """x shifted one bar later (x_{t-1} at t), ``fill`` at t=0."""
     a = x.detach().numpy()
@@ -164,20 +171,34 @@ class MACDCrossover(Strategy):
 
     name = "macd"
 
-    def __init__(self, fast: float = 12.0, slow: float = 26.0, signal: float = 9.0, *,
+    def __init__(self, fast: Period = 12.0, slow: Period = 26.0, signal: Period = 9.0, *,
                  long_only: bool = False, sharpness: float = 20000.0,
                  warmup_factor: float = 3.0):
         super().__init__()
-        if not 1 <= fast < slow or signal < 1:
+        if not 1 <= _float(fast) < _float(slow) or _float(signal) < 1:
             raise ValueError("need 1 <= fast < slow and signal >= 1")
-        self.fast, self.slow, self.signal = float(fast), float(slow), float(signal)
+        # floats, or tensors carrying a gradient (see the gradient search)
+        self._periods = tuple(p if isinstance(p, torch.Tensor) and p.requires_grad else float(p)
+                              for p in (fast, slow, signal))
         self.long_only, self.sharpness, self.warmup_factor = long_only, sharpness, warmup_factor
+
+    @property
+    def fast(self) -> float:
+        return _float(self._periods[0])
+
+    @property
+    def slow(self) -> float:
+        return _float(self._periods[1])
+
+    @property
+    def signal(self) -> float:
+        return _float(self._periods[2])
 
     def warmup(self) -> int:
         return math.ceil(self.warmup_factor * (self.slow + self.signal))
 
     def _macd(self, market):
-        return macd(market.close, self.fast, self.slow, self.signal)
+        return macd(market.close, *self._periods)
 
     def positions(self, market: Market, soft: bool = False) -> torch.Tensor:
         hist = self._macd(market)[2] / market.close

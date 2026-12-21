@@ -1,7 +1,10 @@
 """EMA crossover: long when the fast average is above the slow one.
 
 Parameters are the two smoothing factors, stored as logits so an optimiser
-can move them freely while alpha stays in (0, 1). Either the classic EMA or
+can move them freely while alpha stays in (0, 1). Periods may also be given
+as tensors that carry a gradient (the gradient search builds the strategy
+from its search space's variables this way); the logits are then plain
+tensors computed from them rather than parameters of their own. Either the classic EMA or
 the bias-corrected EMA can be used.
 
 Signal: s_t = (fast_t - slow_t) / close_t, a dimensionless gap.
@@ -31,17 +34,29 @@ from backtester.indicators import (
 from backtester.strategies.base import IndicatorLine, Strategy
 
 
+def _float(v: float | torch.Tensor) -> float:
+    return float(v.detach()) if isinstance(v, torch.Tensor) else float(v)
+
+
+def _logit(period: float | torch.Tensor) -> torch.Tensor:
+    if isinstance(period, torch.Tensor) and period.requires_grad:
+        alpha = (2.0 / (period + 1.0)).clamp(max=1 - 1e-12)
+        return torch.logit(alpha.to(torch.float64))
+    return nn.Parameter(logit_from_period(float(period)))
+
+
 class EMACrossover(Strategy):
     name = "ema_crossover"
 
-    def __init__(self, fast_period: float = 12.0, slow_period: float = 26.0, *,
+    def __init__(self, fast_period: float | torch.Tensor = 12.0,
+                 slow_period: float | torch.Tensor = 26.0, *,
                  bias_corrected: bool = False, long_only: bool = False,
                  sharpness: float = 2000.0, warmup_factor: float = 3.0):
         super().__init__()
-        if fast_period >= slow_period:
+        if _float(fast_period) >= _float(slow_period):
             raise ValueError("fast_period must be shorter than slow_period")
-        self.fast_logit = nn.Parameter(logit_from_period(fast_period))
-        self.slow_logit = nn.Parameter(logit_from_period(slow_period))
+        self.fast_logit = _logit(fast_period)
+        self.slow_logit = _logit(slow_period)
         self.bias_corrected = bias_corrected
         self.long_only = long_only
         self.sharpness = sharpness

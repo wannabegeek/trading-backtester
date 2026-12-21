@@ -28,9 +28,9 @@ import torch
 Number = float | torch.Tensor
 
 
-def period_to_alpha(period: float) -> float:
-    """The usual span convention: alpha = 2 / (period + 1)."""
-    if period < 1:
+def period_to_alpha(period: Number) -> Number:
+    """The usual span convention: alpha = 2 / (period + 1). Keeps a tensor's gradient."""
+    if float(period.detach() if isinstance(period, torch.Tensor) else period) < 1:
         raise ValueError("period must be >= 1")
     return 2.0 / (period + 1.0)
 

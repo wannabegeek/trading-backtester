@@ -71,7 +71,7 @@ def compare_table(runs: list[RunInfo], stats: dict[str, dict[str, float] | None]
         rows.append({
             "run_id": r.run_id, "Logged": r.label.split(" · ")[0],
             "Instrument": r.instrument, "Timeframe": r.timeframe, "Strategy": r.strategy,
-            "Setup": _setup(r.params),
+            "Method": r.method, "Setup": _setup(r.params),
             "OOS from": r.params.get("oos_start", ""), "OOS to": r.params.get("oos_end", ""),
             "Folds": int(m.get("n_folds", 0)), "Trials": int(m.get("trials_total", 0)),
             "OOS Sharpe": annual[r.run_id], "P(Sharpe > 0)": psr,

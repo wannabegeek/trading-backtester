@@ -9,8 +9,9 @@ from backtester.strategies import Strategy
 
 
 def backtest_window(strategy: Strategy, market: Market, start: int, end: int,
-                    costs: CostModel | None = None) -> BacktestResult:
-    """Hard-position backtest of the decisions made at bars [start, end).
+                    costs: CostModel | None = None, *, soft: bool = False) -> BacktestResult:
+    """Backtest of the decisions made at bars [start, end): hard positions, or
+    with ``soft=True`` soft ones with gradients kept (for training).
 
     Indicators warm up on the bars before ``start`` (as they would in live
     trading, where that history is known), so the window is live from its
@@ -23,6 +24,9 @@ def backtest_window(strategy: Strategy, market: Market, start: int, end: int,
         raise ValueError(f"bad window [{start}, {end}) for {len(market)} bars")
     lo = max(0, start - strategy.warmup())
     hi = min(len(market), end + 2)
-    with torch.no_grad():
-        pos = strategy.positions(market.window(lo, hi), soft=False)
+    if soft:
+        pos = strategy.positions(market.window(lo, hi), soft=True)
+    else:
+        with torch.no_grad():
+            pos = strategy.positions(market.window(lo, hi), soft=False)
     return run_backtest(market.window(start, hi), pos[start - lo:], costs)

@@ -28,11 +28,14 @@ c[2].metric("Best out-of-sample Sharpe",
             "-" if table.is_empty() or table["OOS Sharpe"][0] is None
             else f"{table['OOS Sharpe'][0]:.2f}")
 
-f0, f1, f2 = st.columns(3)
+f0, f1, f2, f3 = st.columns(4)
 strategies = f0.multiselect("Strategy", sorted(table["Strategy"].unique()), key="cmp_strategy")
 inst = f1.multiselect("Instrument", sorted(table["Instrument"].unique()), key="cmp_inst")
 tfs = f2.multiselect("Timeframe", ["1h", "4h", "1d"], key="cmp_tf")
+methods = f3.multiselect("Method", ["optuna", "gradient"], key="cmp_method")
 shown = table
+if methods:
+    shown = shown.filter(pl.col("Method").is_in(methods))
 if strategies:
     shown = shown.filter(pl.col("Strategy").is_in(strategies))
 if inst:
@@ -57,7 +60,7 @@ st.dataframe(
     shown.with_columns(pl.col("P(Sharpe > 0)", "Deflated") * 100),
     key="compare_table", on_select=_select, selection_mode="single-row",
     hide_index=True, width="stretch", height="content",
-    column_order=["Strategy", "Instrument", "Timeframe", "OOS Sharpe", "P(Sharpe > 0)",
+    column_order=["Strategy", "Method", "Instrument", "Timeframe", "OOS Sharpe", "P(Sharpe > 0)",
                   "Deflated", "Buy-and-hold Sharpe", "OOS return", "Max drawdown", "Trials",
                   "Folds", "OOS from", "OOS to", "Setup", "Logged"],
     column_config={

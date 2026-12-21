@@ -57,6 +57,7 @@ from backtester.tracking.runs import (
     find_run,
     logged_bool,
     logged_opt,
+    search_from_logged,
 )
 
 EXPERIMENT = "reserve"
@@ -160,7 +161,8 @@ def run_reserve_test(run: RunInfo, settings: Settings, *, again: str | None = No
     if r1 - r0 < MIN_RESERVE_BARS:
         raise ValueError(f"only {r1 - r0} reserve bars are stored; fetch more data first")
     space = space_from_logged(run.strategy, p)
-    result = run_fold(market, space, fold, costs_from_logged(p), n_trials=int(p["n_trials"]),
+    result = run_fold(market, space, fold, costs_from_logged(p),
+                      settings=search_from_logged(p),
                       seed=int(p["seed"]) + fold.index, min_trades=int(p["min_trades"]),
                       random_runs=int(p["random_runs"]))
     if log:
@@ -214,7 +216,8 @@ def log_reserve_test(test: ReserveTest, settings: Settings) -> str:
     now = int(time.time() * 1000)
     keep = ("instrument", "timeframe", "strategy", "commission_bps", "slippage_bps",
             "swap_long_annual", "swap_short_annual", "use_spread", "train_years", "gap_bars",
-            "anchored", "n_trials", "seed", "min_trades", "random_runs", "bars_start")
+            "anchored", "n_trials", "seed", "min_trades", "random_runs", "bars_start",
+            "method", "restarts", "steps", "lr")
     params = {k: run.params[k] for k in keep if k in run.params}
     params.update({k: v for k, v in run.params.items() if k.startswith("space_")})
     params.update({
@@ -298,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Reserve test {pl_.attempt} of {run.strategy} on {run.instrument} {run.timeframe} "
           f"(walk-forward run {run.run_id[:8]}, validation Sharpe {vsr:.2f})")
     print(f"  re-tune on {pl_.train_dates[0]}..{pl_.train_dates[1]} "
-          f"({run.params['n_trials']} trials, gap {run.params['gap_bars']} bars)")
+          f"({run.method}, {run.params['n_trials']} trials, gap {run.params['gap_bars']} bars)")
     print(f"  then trade every bar from {pl_.reserve_start} to the latest stored bar")
     for prev in pl_.previous:
         print(f"  already tested on {when(prev)}: reserve Sharpe "
