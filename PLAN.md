@@ -174,7 +174,7 @@ data/            # local Parquet store (git-ignored)
 5. **Gradient route:** differentiable engine, PyTorch optimiser, comparison against Optuna.
 6. **Robustness** ✅: probabilistic and deflated Sharpe ratios (per fold, over its Optuna trials; across runs on the Compare page), every trial logged to MLflow, parameter landscapes on a regular grid for train and validate with plateau and rank-correlation checks, Robustness and Compare dashboard pages.
 7. **Breadth** (in progress): ✅ indicators (SMA, Bollinger, RSI, MACD, ATR, Donchian; checked against pandas); ✅ strategies MACD, RSI reversion, Bollinger reversion, Donchian breakout, with search spaces, `--strategy` / `--space` on `backtester.validate`, and replay, landscapes and indicator panels for any strategy in the dashboard; ⏳ FX majors (GBPUSD, USDJPY, AUDUSD, USDCHF, USDCAD, NZDUSD) downloading; stocks data source not yet chosen.
-8. **Reserve:** Reserve report page and the first one-off reserve tests.
+8. **Reserve** (in progress): ✅ `backtester.reserve` (plan without touching the reserve; `--confirm` re-tunes on the window before the cutoff and trades the whole reserve; one test per strategy, instrument and timeframe, repeats need `--again` with a reason and are numbered), logged to MLflow with returns and trades; ✅ Reserve report page and Reserve column on Metrics, rebuilt from the log without loading reserve bars; ⏳ first reserve tests: none run yet.
 
 ## 13. Open decisions
 

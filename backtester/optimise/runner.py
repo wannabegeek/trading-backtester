@@ -89,6 +89,39 @@ def trials_table(study: optuna.Study, fold: int) -> pl.DataFrame:
     return pl.DataFrame(rows, schema_overrides={"sharpe": pl.Float64, "trades": pl.Int64})
 
 
+def run_fold(market: Market, space: SearchSpace, fold: Fold, costs: CostModel, *,
+             n_trials: int, seed: int, min_trades: int, random_runs: int) -> FoldResult:
+    """Tune on the fold's training window, then judge the winner, untouched, on
+    its validation window against buy-and-hold and random entries."""
+    ts = market.timestamps
+    (a, b), (v0, v1) = fold.train, fold.validate
+    study = optimise(space, market, fold.train, costs, n_trials=n_trials, seed=seed,
+                     min_trades=min_trades)
+    complete = [t for t in study.trials if t.value is not None]
+    if not complete:
+        raise RuntimeError(
+            f"fold {fold.index}: no trial reached {min_trades} trades on the training "
+            f"window; lower min_trades or widen the search space")
+    strategy = space.from_params(study.best_params)
+    train_r = backtest_window(strategy, market, a, b, costs)
+    val_r = backtest_window(strategy, market, v0, v1, costs)
+    bh_r = backtest_window(BuyAndHold(), market, v0, v1, costs)
+    val_trades = trade_log(val_r)
+    return FoldResult(
+        fold=fold,
+        train_times=(ts[a], ts[b - 1]), validate_times=(ts[v0], ts[v1 - 1]),
+        best_params=dict(study.best_params), params=strategy.describe(),
+        trials=len(study.trials), pruned=len(study.trials) - len(complete),
+        train=summary(train_r), validate=summary(val_r, val_trades),
+        buy_hold=summary(bh_r),
+        random=random_entry_baseline(market, v0, v1, val_r, costs, runs=random_runs, seed=seed),
+        validate_result=val_r, buy_hold_result=bh_r,
+        deflation=deflated_sharpe(train_r.net.numpy(), train_r.periods_per_year,
+                                  [t.value for t in complete], n_trials=len(study.trials)),
+        trials_table=trials_table(study, fold.index),
+    )
+
+
 def walk_forward(market: Market, space: SearchSpace, costs: CostModel | None = None, *,
                  train_years: float = 4.0, validate_years: float = 1.0,
                  gap_bars: int | None = None, anchored: bool = False, n_trials: int = 100,
@@ -102,37 +135,13 @@ def walk_forward(market: Market, space: SearchSpace, costs: CostModel | None = N
                            min_trades, random_runs)
     ts = market.timestamps
     for fold in folds:
-        (a, b), (v0, v1) = fold.train, fold.validate
-        study = optimise(space, market, fold.train, costs, n_trials=n_trials,
-                         seed=seed + fold.index, min_trades=min_trades)
-        complete = [t for t in study.trials if t.value is not None]
-        if not complete:
-            raise RuntimeError(
-                f"fold {fold.index}: no trial reached {min_trades} trades on the training "
-                f"window; lower min_trades or widen the search space")
-        strategy = space.from_params(study.best_params)
-        train_r = backtest_window(strategy, market, a, b, costs)
-        val_r = backtest_window(strategy, market, v0, v1, costs)
-        bh_r = backtest_window(BuyAndHold(), market, v0, v1, costs)
-        val_trades = trade_log(val_r)
-        result = FoldResult(
-            fold=fold,
-            train_times=(ts[a], ts[b - 1]), validate_times=(ts[v0], ts[v1 - 1]),
-            best_params=dict(study.best_params), params=strategy.describe(),
-            trials=len(study.trials), pruned=len(study.trials) - len(complete),
-            train=summary(train_r), validate=summary(val_r, val_trades),
-            buy_hold=summary(bh_r),
-            random=random_entry_baseline(market, v0, v1, val_r, costs, runs=random_runs,
-                                         seed=seed + fold.index),
-            validate_result=val_r, buy_hold_result=bh_r,
-            deflation=deflated_sharpe(train_r.net.numpy(), train_r.periods_per_year,
-                                      [t.value for t in complete], n_trials=len(study.trials)),
-            trials_table=trials_table(study, fold.index),
-        )
+        result = run_fold(market, space, fold, costs, n_trials=n_trials, seed=seed + fold.index,
+                          min_trades=min_trades, random_runs=random_runs)
         wf.folds.append(result)
         if log:
+            (a, b), (v0, v1) = fold.train, fold.validate
             log(f"fold {fold.index}: train {_d(ts[a])}..{_d(ts[b - 1])}, validate "
-                f"{_d(ts[v0])}..{_d(ts[v1 - 1])}  {strategy.describe()}  "
+                f"{_d(ts[v0])}..{_d(ts[v1 - 1])}  {result.params}  "
                 f"train Sharpe {result.train['sharpe']:.2f} "
                 f"(deflated {result.deflation['deflated_sharpe']:.0%}), "
                 f"validate Sharpe {result.validate['sharpe']:.2f}")

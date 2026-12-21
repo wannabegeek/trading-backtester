@@ -11,9 +11,7 @@ replay says so rather than showing different numbers silently.
 from __future__ import annotations
 
 import math
-import tempfile
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any
 
 import mlflow
@@ -27,37 +25,15 @@ from backtester.optimise.evaluate import backtest_window
 from backtester.optimise.search import EMACrossoverSpace, SearchSpace, space_from_logged
 from backtester.optimise.walkforward import Fold, walk_forward_folds
 from backtester.strategies import BuyAndHold, EMACrossover, IndicatorLine, Strategy
-from backtester.tracking.mlflow_log import git_state, tracking_dir, tracking_uri
-
-
-@dataclass(frozen=True)
-class RunInfo:
-    run_id: str
-    experiment_id: str
-    start_time: int                  # ms since the epoch
-    params: dict[str, str]
-    metrics: dict[str, float]
-    tags: dict[str, str]
-    tracking_uri: str                # the store the run was found in
-
-    @property
-    def instrument(self) -> str:
-        return self.params["instrument"]
-
-    @property
-    def timeframe(self) -> str:
-        return self.params["timeframe"]
-
-    @property
-    def strategy(self) -> str:
-        return self.params["strategy"]
-
-    @property
-    def label(self) -> str:
-        when = datetime.fromtimestamp(self.start_time / 1000, UTC).strftime("%Y-%m-%d %H:%M")
-        sr = self.metrics.get("oos_sharpe", float("nan"))
-        return (f"{when} · {self.instrument} {self.timeframe} {self.strategy} · "
-                f"{int(self.metrics.get('n_folds', 0))} folds · OOS Sharpe {sr:.2f}")
+from backtester.tracking.mlflow_log import git_state
+from backtester.tracking.runs import (  # noqa: F401  (re-exported for the pages)
+    RunInfo,
+    costs_from_logged,
+    list_runs,
+    load_artifact_csv,
+    logged_bool,
+    logged_opt,
+)
 
 
 @dataclass
@@ -94,44 +70,6 @@ class Replay:
     notes: list[str] = field(default_factory=list)
 
 
-def _client(settings: Settings) -> mlflow.MlflowClient:
-    return mlflow.MlflowClient(tracking_uri=tracking_uri(settings))
-
-
-def list_runs(settings: Settings, experiment: str = "walk_forward") -> list[RunInfo]:
-    """Walk-forward (parent) runs, newest first. Empty if nothing is logged yet."""
-    if not (tracking_dir(settings) / "mlflow.db").exists():
-        return []  # don't create an empty tracking store just by looking
-    client = _client(settings)
-    exp = client.get_experiment_by_name(experiment)
-    if exp is None:
-        return []
-    runs = client.search_runs([exp.experiment_id], order_by=["attributes.start_time DESC"],
-                              max_results=1000)
-    return [
-        RunInfo(r.info.run_id, r.info.experiment_id, r.info.start_time, dict(r.data.params),
-                dict(r.data.metrics), dict(r.data.tags), tracking_uri(settings))
-        for r in runs if "mlflow.parentRunId" not in r.data.tags
-    ]
-
-
-def load_artifact_csv(run: RunInfo, name: str) -> pl.DataFrame | None:
-    """A CSV artifact of ``run``, or None if it wasn't logged."""
-    client = mlflow.MlflowClient(tracking_uri=run.tracking_uri)
-    if name not in {a.path for a in client.list_artifacts(run.run_id)}:
-        return None
-    with tempfile.TemporaryDirectory() as tmp:
-        return pl.read_csv(client.download_artifacts(run.run_id, name, tmp))
-
-
-def _bool(v: str) -> bool:
-    return v == "True"
-
-
-def _opt(v: str | None) -> str | None:
-    return None if v in (None, "", "none") else v
-
-
 def _day(t) -> str:
     return str(t.astype("datetime64[D]"))
 
@@ -148,16 +86,14 @@ def indicator_lines(strategy: Strategy, market: Market, start: int,
 
 def replay_run(run: RunInfo, settings: Settings) -> Replay:
     p = run.params
-    bars = load_bars(run.instrument, run.timeframe, _opt(p.get("bars_start")),
-                     _opt(p.get("bars_end")), settings=settings)
+    bars = load_bars(run.instrument, run.timeframe, logged_opt(p.get("bars_start")),
+                     logged_opt(p.get("bars_end")), settings=settings)
     market = Market.from_bars(bars)
-    costs = CostModel(float(p["commission_bps"]), float(p["slippage_bps"]),
-                      float(p["swap_long_annual"]), float(p["swap_short_annual"]),
-                      _bool(p["use_spread"]))
+    costs = costs_from_logged(p)
     space = space_from_logged(run.strategy, p)
     folds = walk_forward_folds(market.timestamps, float(p["train_years"]),
                                float(p["validate_years"]), int(p["gap_bars"]),
-                               _bool(p["anchored"]))
+                               logged_bool(p["anchored"]))
 
     children = mlflow.MlflowClient(tracking_uri=run.tracking_uri).search_runs(
         [run.experiment_id], filter_string=f"tags.mlflow.parentRunId = '{run.run_id}'",

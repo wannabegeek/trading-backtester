@@ -5,8 +5,10 @@ import math
 import polars as pl
 import streamlit as st
 
+from backtester.config import load_settings
 from backtester.dashboard.app_state import current_replay
 from backtester.dashboard.charts import metrics_table
+from backtester.dashboard.reserve import load_report, tests_for
 from backtester.strategies.base import summarise
 
 rep = current_replay()
@@ -37,15 +39,25 @@ else:
     f = rep.folds[scope]
     train, validate, bh = f.train_summary, f.validate_summary, f.buy_hold_summary
 
+# the run's first reserve test, if it has had one (see the Reserve report)
+mine, _ = tests_for(load_settings(), run)
+res = load_report(mine[0]).summary if mine and scope == "all" else None
+
 gap = validate["sharpe"] - train["sharpe"]
 c = st.columns(3)
 c[0].metric("Train Sharpe", f"{train['sharpe']:.2f}")
 c[1].metric("Validate Sharpe", f"{validate['sharpe']:.2f}", f"{gap:+.2f} vs train",
             help="A large drop from Train to Validate is the main sign of overfitting.")
-c[2].metric("Reserve Sharpe", "not tested", help="The locked reserve is tested once, by hand, "
-            "in milestone 8.")
+if res is not None:
+    c[2].metric("Reserve Sharpe", f"{res['sharpe']:.2f}",
+                f"{res['sharpe'] - validate['sharpe']:+.2f} vs validate",
+                help="The one-off test on the locked reserve; see the Reserve report.")
+else:
+    c[2].metric("Reserve Sharpe", "not tested" if not mine else "all folds only",
+                help="The locked reserve is tested once, by hand, with "
+                     "`python -m backtester.reserve`; see the Reserve report.")
 
-st.dataframe(metrics_table({"Train": train, "Validate": validate, "Reserve": None,
+st.dataframe(metrics_table({"Train": train, "Validate": validate, "Reserve": res,
                             "Buy and hold (validate)": bh}),
              hide_index=True, width="stretch", height="content")
 

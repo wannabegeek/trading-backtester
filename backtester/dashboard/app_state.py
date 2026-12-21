@@ -35,11 +35,16 @@ def run_picker() -> None:
     st.sidebar.selectbox("Walk-forward run", list(labels), format_func=labels.get, key="run_id")
 
 
-def current_replay() -> Replay:
-    """The selected run (newest if none chosen), replayed; shows any replay warnings."""
+def current_run() -> RunInfo:
+    """The selected run (newest if none chosen)."""
     found = runs()
     rid = st.session_state.get("run_id")
-    run = next((r for r in found if r.run_id == rid), found[0])
+    return next((r for r in found if r.run_id == rid), found[0])
+
+
+def current_replay() -> Replay:
+    """The selected run, replayed; shows any replay warnings."""
+    run = current_run()
     settings = load_settings()
     rep = _replay(run.run_id, str(settings.data_root), run)
     for w in rep.warnings:

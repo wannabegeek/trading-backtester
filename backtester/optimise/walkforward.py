@@ -61,3 +61,23 @@ def walk_forward_folds(timestamps: np.ndarray, train_years: float, validate_year
             f"not enough data for one fold: have {span:.1f} years, need "
             f"{train_years} train + {gap_bars} gap bars + {validate_years} validate")
     return folds
+
+
+def reserve_fold(timestamps: np.ndarray, cutoff: np.datetime64, train_years: float,
+                 gap_bars: int, anchored: bool = False, index: int = 0) -> Fold:
+    """The fold for a reserve test: validate on every bar from ``cutoff`` on,
+    after training on the ``train_years`` before it (less the gap), exactly as
+    a walk-forward fold would. The training window uses only bars before the
+    cutoff, so it can be worked out without loading the reserve."""
+    if train_years <= 0 or gap_bars < 0:
+        raise ValueError("need train_years > 0 and gap_bars >= 0")
+    t = np.asarray(timestamps).astype("datetime64[us]")
+    r0 = int(np.searchsorted(t, np.datetime64(cutoff, "us")))
+    te = r0 - gap_bars
+    if te <= 0:
+        raise ValueError("no training bars before the reserve cutoff")
+    ts = 0 if anchored else int(np.searchsorted(t, t[te] - _years(train_years)))
+    if t[te] - t[ts] < _years(train_years) * 0.9:
+        raise ValueError(f"not enough history before the cutoff for {train_years} years "
+                         f"of training plus a {gap_bars}-bar gap")
+    return Fold(index, (ts, te), (r0, len(t)))

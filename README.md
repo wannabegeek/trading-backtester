@@ -53,6 +53,20 @@ df = load_bars("EURUSD", "1h", start="2025-07-01T00:00:00Z",
 
 Research code must always go through `load_bars`. `BarStore.read_unguarded` exists only for the data pipeline itself.
 
+### Testing a strategy on the reserve
+
+When a strategy is finished, test it on the reserve once, from a logged walk-forward run:
+
+```bash
+python -m backtester.reserve <run id>              # shows the plan; touches nothing
+python -m backtester.reserve <run id> --confirm    # runs the test
+python -m backtester.reserve --list                # every reserve test so far
+```
+
+The test repeats the run's procedure one last time: Optuna re-tunes on the training window just before the cutoff (same length, gap, trials and costs as the folds), and the winner trades every reserve bar, untouched, against buy-and-hold and random entries. It's logged to MLflow (experiment `reserve`) with its returns and trades, so the dashboard shows it without loading the reserve again.
+
+Each strategy gets one test per instrument and timeframe. A second test of the same combination is refused unless `--again "reason"` says why; it is numbered, and the dashboard flags that only the first was a clean result.
+
 ## Run a backtest
 
 Backtest an EMA crossover against buy-and-hold on stored data (up to the reserve cutoff):
@@ -136,8 +150,9 @@ Pick a logged walk-forward run in the sidebar. The dashboard re-runs the run's f
 
 - **Trades:** candles with the fast and slow EMAs, entry/exit markers and shading while a position is open, for any fold's validation or training window. Switch the chart timeframe, or select a trade in the log to zoom to it.
 - **Performance:** the out-of-sample equity curve against buy-and-hold, drawdown, and a monthly-returns heatmap.
-- **Metrics:** Train, Validate and Reserve side by side (the reserve stays empty until it's tested in milestone 8), for all folds or one, plus a per-fold table with the random-entry comparison.
+- **Metrics:** Train, Validate and Reserve side by side (Reserve is filled once the run has been tested on it), for all folds or one, plus a per-fold table with the random-entry comparison.
 - **Robustness:** train, validate and buy-and-hold Sharpe per fold; each fold's deflated Sharpe; and a parameter landscape, Sharpe over a regular grid of EMA settings on the fold's training and validation windows, with the chosen settings and Optuna's trials marked.
 - **Compare:** every logged run ranked by out-of-sample Sharpe, deflated for the number of runs tried. Select a row to open that run on the other pages.
+- **Reserve report:** the run's reserve test, if it has had one: equity and drawdown on the reserve, Train / Validate / Reserve metrics, the trades, every reserve test so far and the reserve access log. It can't run a test.
 
-Bars are loaded through `load_bars`, so the dashboard can't show the locked reserve.
+Bars are loaded through `load_bars`, and reserve results are rebuilt from what the test logged, so the dashboard never loads reserve bars.
