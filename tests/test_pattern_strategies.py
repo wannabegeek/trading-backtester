@@ -259,6 +259,7 @@ SPEED_BUILDERS = {
 @pytest.mark.parametrize("lookback, confidence, limit", [(480, 0.0, 1.0), (480, 0.4, 1.5),
                                                          (2400, 0.0, 3.0), (2400, 0.4, 3.0)])
 @pytest.mark.parametrize("name", NAMES)
+@pytest.mark.timing
 def test_speed(name, lookback, confidence, limit):
     """One hourly training window (25k bars) per Global Constraints; zone lookbacks of 20
     and 100 days."""

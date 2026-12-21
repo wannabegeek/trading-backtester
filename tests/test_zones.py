@@ -1,6 +1,7 @@
 import time
 
 import numpy as np
+import pytest
 
 from backtester.indicators import atr
 from backtester.patterns.zones import Zone, ZoneFinder, ZoneParams, swing_points
@@ -127,6 +128,7 @@ def test_early_bar_never_raises():
     assert f.at(3) == []
 
 
+@pytest.mark.timing
 def test_zone_finder_is_fast():
     m = random_walk(25_000, seed=3)
     f = finder_for(m, swing=3, lookback=150)
