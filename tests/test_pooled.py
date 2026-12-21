@@ -1,0 +1,164 @@
+import math
+import tempfile
+from pathlib import Path
+
+import mlflow
+import numpy as np
+import polars as pl
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from backtester import pooled as pooled_cli
+from backtester.config import load_settings
+from backtester.dashboard import pooled
+from backtester.dashboard.compare import luck_threshold
+from backtester.metrics.deflated import probabilistic_sharpe, return_moments
+from backtester.tracking.mlflow_log import _experiment_id, tracking_uri
+from backtester.tracking.runs import list_runs
+
+APP = Path(__file__).resolve().parent.parent / "app"
+T0 = np.datetime64("2020-01-06T00:00:00", "us")
+
+
+def log_run(settings, instrument, net, first_bar=0, *, strategy="kangaroo_tail",
+            timeframe="4h", sharpe=1.0, trades=10, percentiles=(0.5,), extra=None,
+            start_time=None):
+    """Log a walk-forward run directly, with exactly the returns given (4-hourly bars)."""
+    client = mlflow.MlflowClient(tracking_uri=tracking_uri(settings))
+    exp_id = _experiment_id(client, "walk_forward", settings)
+    run = client.create_run(exp_id, start_time=start_time)
+    rid = run.info.run_id
+    params = {"instrument": instrument, "timeframe": timeframe, "strategy": strategy,
+              "train_years": "1", "validate_years": "1", "space_use_density": "True",
+              **(extra or {})}
+    for k, v in params.items():
+        client.log_param(rid, k, v)
+    client.log_metric(rid, "oos_sharpe", sharpe)
+    client.log_metric(rid, "oos_trades", trades)
+    client.log_metric(rid, "n_folds", len(percentiles))
+    with tempfile.TemporaryDirectory() as tmp:
+        times = T0 + (first_bar + np.arange(len(net))) * np.timedelta64(4, "h")
+        pl.DataFrame({"entry_time": times, "position": np.ones(len(net)),
+                      "net_return": np.asarray(net, dtype=float)}
+                     ).write_csv(Path(tmp) / "oos_returns.csv")
+        pl.DataFrame({"fold": range(len(percentiles)),
+                      "strategy_percentile": list(percentiles)}
+                     ).write_csv(Path(tmp) / "folds.csv")
+        client.log_artifact(rid, str(Path(tmp) / "oos_returns.csv"))
+        client.log_artifact(rid, str(Path(tmp) / "folds.csv"))
+    client.set_terminated(rid)
+    return rid
+
+
+@pytest.fixture
+def env(tmp_path):
+    toml = tmp_path / "settings.toml"
+    toml.write_text(f'[data]\nroot = "{tmp_path / "data"}"\n\n[holdout]\n'
+                    f'cutoff = "2024-07-01T00:00:00Z"\n'
+                    f'access_log = "{tmp_path / "data" / "holdout.jsonl"}"\n')
+    settings = load_settings(toml)
+    # an older EURUSD run (must be ignored), the latest EURUSD, and GBPUSD one bar later
+    log_run(settings, "EURUSD", [0.5] * 4, sharpe=-1.0, trades=99, start_time=1_000)
+    log_run(settings, "EURUSD", [0.01, 0.02, 0.0, -0.01], sharpe=1.0, trades=10,
+            percentiles=(0.6, 0.8), start_time=2_000_000)
+    log_run(settings, "GBPUSD", [0.02, 0.0, 0.01, 0.03], first_bar=1, sharpe=0.5, trades=7,
+            percentiles=(0.5,), start_time=3_000_000)
+    return {"toml": toml, "settings": settings, "runs": list_runs(settings)}
+
+
+def key_of(runs):
+    return pooled.pool_key(runs[0])
+
+
+def test_latest_run_per_pair_is_used(env):
+    latest = pooled.latest_per_pair(env["runs"])
+    assert list(latest) == [key_of(env["runs"])]
+    runs = latest[key_of(env["runs"])]
+    assert sorted(r.instrument for r in runs) == ["EURUSD", "GBPUSD"]
+    assert {r.metrics["oos_trades"] for r in runs} == {10.0, 7.0}  # not the old run's 99
+
+
+def test_pooled_net_is_equal_weight_with_missing_as_zero(env):
+    runs = pooled.latest_per_pair(env["runs"])[key_of(env["runs"])]
+    df = pooled.pooled_returns(runs)
+    assert df.columns[0] == "entry_time"
+    assert {"net_EURUSD", "net_GBPUSD", "net"} <= set(df.columns)
+    assert df["entry_time"].is_sorted()
+    assert df["net_EURUSD"].to_list() == [0.01, 0.02, 0.0, -0.01, 0.0]
+    assert df["net_GBPUSD"].to_list() == [0.0, 0.02, 0.0, 0.01, 0.03]
+    np.testing.assert_allclose(df["net"].to_numpy(), [0.005, 0.02, 0.0, 0.0, 0.015])
+
+
+def test_summary_counts_and_candidate_rule(env):
+    runs = pooled.latest_per_pair(env["runs"])[key_of(env["runs"])]
+    s = pooled.pooled_summary(runs, env["runs"])
+    assert (s["pairs"], s["trades"], s["positive_pairs"]) == (2, 17, 2)
+    assert s["beats_random"] == pytest.approx(np.mean([0.7, 0.5]))
+    net = np.array([0.005, 0.02, 0.0, 0.0, 0.015])
+    m = return_moments(net)
+    ppy = 4 / (16 / 24 / 365.25)  # five 4-hourly bars span 16 hours
+    assert s["sharpe"] == pytest.approx(m["sharpe"] * math.sqrt(ppy))
+    assert s["psr"] == pytest.approx(
+        probabilistic_sharpe(m["sharpe"], 0.0, 5, m["skew"], m["kurtosis"]))
+    bench = luck_threshold(env["runs"]) / math.sqrt(ppy)
+    assert s["deflated"] == pytest.approx(
+        probabilistic_sharpe(m["sharpe"], bench, 5, m["skew"], m["kurtosis"]))
+    assert s["candidate"] is (s["deflated"] >= 0.95)  # both pairs positive
+
+
+def test_candidate_needs_deflated_and_most_pairs_positive(tmp_path):
+    toml = tmp_path / "settings.toml"
+    toml.write_text(f'[data]\nroot = "{tmp_path / "data"}"\n\n[holdout]\n'
+                    f'cutoff = "2024-07-01T00:00:00Z"\n'
+                    f'access_log = "{tmp_path / "data" / "holdout.jsonl"}"\n')
+    settings = load_settings(toml)
+    strong = 0.001 + 0.0004 * np.sin(np.arange(400))
+    log_run(settings, "EURUSD", strong, sharpe=2.0, start_time=1_000)
+    log_run(settings, "GBPUSD", strong, sharpe=2.0, start_time=2_000)
+    log_run(settings, "USDJPY", strong, sharpe=-0.1, start_time=3_000)
+    runs = list_runs(settings)
+    s = pooled.pooled_summary(runs[:], runs)
+    assert s["deflated"] >= 0.95 and s["positive_pairs"] == 2 and s["candidate"] is True
+    # drop to one positive pair out of three: no longer a majority
+    runs2 = [r for r in runs if r.instrument != "GBPUSD"]
+    s2 = pooled.pooled_summary(runs2, runs)
+    assert s2["pairs"] == 2 and s2["positive_pairs"] == 1 and s2["candidate"] is False
+
+
+def test_controls_pool_separately(env):
+    log_run(env["settings"], "EURUSD", [0.01, 0.0, 0.01, 0.0], sharpe=0.2,
+            extra={"space_use_density": "False"}, start_time=4_000_000)
+    runs = list_runs(env["settings"])
+    latest = pooled.latest_per_pair(runs)
+    assert len(latest) == 2
+    control = next(k for k in latest if "use density" not in k[3])
+    assert "use density" in key_of(env["runs"])[3]
+    assert [r.instrument for r in latest[control]] == ["EURUSD"]
+    table = pooled.pooled_table(runs)
+    assert table.height == 2
+
+
+def test_pair_table_has_one_row_per_pair(env):
+    runs = pooled.latest_per_pair(env["runs"])[key_of(env["runs"])]
+    t = pooled.pair_table(runs)
+    assert sorted(t["Instrument"].to_list()) == ["EURUSD", "GBPUSD"]
+    assert t.filter(pl.col("Instrument") == "EURUSD")["Trades"][0] == 10
+
+
+def test_pooled_page_renders(env, monkeypatch):
+    monkeypatch.setenv("BACKTESTER_SETTINGS", str(env["toml"]))
+    at = AppTest.from_file(str(APP / "views" / "pooled.py"), default_timeout=60)
+    at.run()
+    assert not at.exception, at.exception
+    assert len(at.dataframe) == 1
+    assert "Reserve candidate" in at.dataframe[0].value.columns
+
+
+def test_cli_prints_table(env, monkeypatch, capsys):
+    monkeypatch.setenv("BACKTESTER_SETTINGS", str(env["toml"]))
+    assert pooled_cli.main([]) == 0
+    out = capsys.readouterr().out
+    assert "kangaroo_tail" in out and "Deflated" in out
+    assert pooled_cli.main(["--strategy", "kangaroo_tail", "--timeframe", "4h"]) == 0
+    out = capsys.readouterr().out
+    assert "EURUSD" in out and "GBPUSD" in out
