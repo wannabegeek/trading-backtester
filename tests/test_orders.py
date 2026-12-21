@@ -235,3 +235,23 @@ def test_back_to_back_trades_have_a_flat_step_and_two_round_trips():
     # two round trips = four unit turnovers at 1bp each
     assert abs(res.trading_cost.sum().item() - 4e-4) < 1e-12
     assert len(trade_log(res)) == 2
+
+
+# ---- time stop vs gaps (F4) ---------------------------------------------------------
+
+def test_gap_through_target_at_the_time_stop_bar_exits_at_target():
+    rows = flat(12)
+    rows[2] = (10.0, 11.5, 10.0)
+    rows[5] = (16.0, 16.5, 15.5)  # the time-stop bar opens beyond the target
+    r = simulate(*bars(rows), [long_setup()], max_hold=3)
+    t = r.trades[0]
+    assert (t.reason, t.exit_bar, t.exit) == ("target", 5, 15.0)
+    assert r.fills.exit[5] == 15.0
+
+
+def test_gap_through_stop_at_the_time_stop_bar_is_a_stop():
+    rows = flat(12)
+    rows[2] = (10.0, 11.5, 10.0)
+    rows[5] = (8.0, 8.4, 7.9)
+    t = simulate(*bars(rows), [long_setup()], max_hold=3).trades[0]
+    assert (t.reason, t.exit_bar, t.exit) == ("stop", 5, 8.0)

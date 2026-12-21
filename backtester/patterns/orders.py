@@ -5,7 +5,8 @@ s+1 ... s+entry_bars and fills at max(open, entry) (mirrored for shorts). If
 the entry bar also reaches the stop, the trade is stopped out in that bar.
 From the next bar on: a gap through the stop exits at the open, a gap through
 the target exits at the target, and a bar containing both stop and target is a
-stop. After ``max_hold`` bars the trade exits at the next bar's open.
+stop. After ``max_hold`` bars the trade exits at the next bar's open, unless that
+open gaps through the stop (a stop at the open) or the target (a target exit).
 
 The result follows the engine convention: ``positions[b-1]`` is the position
 held during bar b, and ``fills.entry[b]`` / ``fills.exit[b]`` are the intrabar
@@ -93,12 +94,12 @@ def simulate(open: np.ndarray, high: np.ndarray, low: np.ndarray, setups: list[S
             exit_bar, exit_px, reason, intrabar = eb, stop, "stop", True
         else:
             for b in range(eb + 1, T):
-                if b - eb >= max_hold:
-                    exit_bar, exit_px, reason = b, Op[b], "time"
-                elif Op[b] <= stop:
+                if Op[b] <= stop:
                     exit_bar, exit_px, reason = b, Op[b], "stop"
                 elif Op[b] >= target:
                     exit_bar, exit_px, reason, intrabar = b, target, "target", True
+                elif b - eb >= max_hold:
+                    exit_bar, exit_px, reason = b, Op[b], "time"
                 elif L[b] <= stop:
                     exit_bar, exit_px, reason, intrabar = b, stop, "stop", True
                 elif H[b] >= target:
