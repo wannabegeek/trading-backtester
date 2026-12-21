@@ -351,7 +351,8 @@ def test_trendy_htf_bars_follow_timeframe_and_lookback():
     assert make_space("trendy_kangaroo", {"bars_per_day": "6"}).from_params(
         _params(make_space("trendy_kangaroo"))).htf_bars == 6
     plain = make_space("trendy_kangaroo", {"bars_per_day": "24"})
-    assert s.max_lookback() - plain.max_lookback() == 200 * 3 * 3
+    # trend periods: htf_ema 10-50 higher-timeframe bars (x4 on 1h), ema 20-200 bars
+    assert s.max_lookback() - plain.max_lookback() == 50 * 4 - 200
     with pytest.raises(ValueError):
         TrendyKangarooSpace(bars_per_day=12.0)
 
@@ -379,3 +380,34 @@ def test_walk_forward_runs_with_every_pattern(name):
                       train_years=1, validate_years=0.5, n_trials=4, seed=0, min_trades=1,
                       random_runs=3)
     assert wf.strategy == name and wf.folds
+
+
+# ---- trend period units and the window gap (F3) ---------------------------------------
+
+def test_trendy_max_lookback_adds_one_trend_period():
+    ema = make_space("trendy_kangaroo")
+    assert ema.max_lookback() == math.ceil(250.0) + 10 + 200
+    htf = make_space("trendy_kangaroo", {"trend": "htf_ema"})
+    assert htf.max_lookback() == math.ceil(250.0) + 10 + math.ceil(50 * 5)
+
+
+def test_trendy_htf_ema_period_range_is_in_higher_timeframe_bars():
+    htf = make_space("trendy_kangaroo", {"trend": "htf_ema"})
+    dim = next(d for d in htf.dimensions() if d.name == "trend_period")
+    assert (dim.low, dim.high, dim.log) == (10.0, 50.0, True)
+    for kind in ("ema", "zlema"):
+        dim = next(d for d in make_space("trendy_kangaroo", {"trend": kind}).dimensions()
+                   if d.name == "trend_period")
+        assert (dim.low, dim.high) == (20.0, 200.0)
+    custom = make_space("trendy_kangaroo", {"trend": "htf_ema", "trend_period_max": "80"})
+    assert (custom.trend_period_min, custom.trend_period_max) == (10.0, 80.0)
+
+
+@pytest.mark.parametrize("trend", ["ema", "htf_ema"])
+def test_trendy_space_round_trips_through_logged_params(trend):
+    from backtester.optimise.search import space_from_logged
+    space = make_space("trendy_kangaroo", {"trend": trend, "bars_per_day": "6"})
+    logged = {f"space_{k}": str(v) for k, v in space.describe().items()}
+    assert logged["space_trend_period_max"] == ("50.0" if trend == "htf_ema" else "200.0")
+    again = space_from_logged("trendy_kangaroo", logged)
+    assert again == space and again.max_lookback() == space.max_lookback()

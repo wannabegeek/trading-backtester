@@ -253,6 +253,8 @@ class DonchianSpace(_Space):
 
 # bars_per_day -> bars in one higher-timeframe bar (1h->4h, 4h->1d, 1d->1w)
 _HTF_BARS = {24.0: 4, 6.0: 6, 1.0: 5}
+# default trend_period range: chart bars (ema, zlema), higher-timeframe bars (htf_ema)
+_TREND_PERIODS = {False: (20.0, 200.0), True: (10.0, 50.0)}
 
 
 @dataclass(frozen=True)
@@ -414,17 +416,26 @@ class BigBeltSpace(PatternSpace):
 
 @dataclass(frozen=True)
 class TrendyKangarooSpace(PatternSpace):
-    trend_period_min: float = 20.0
-    trend_period_max: float = 200.0
+    """``trend_period`` counts bars of the trend's own timeframe: chart bars for ema and
+    zlema (default 20-200), higher-timeframe bars for htf_ema (default 10-50). A range
+    left unset (None) takes the trend's default, so ``describe()`` logs the numbers."""
+
+    trend_period_min: float | None = None
+    trend_period_max: float | None = None
     trend: str = "ema"
     size_mult: float = 1.5
     name: ClassVar[str] = "trendy_kangaroo"
 
     def __post_init__(self):
-        super().__post_init__()
         if self.trend not in TREND_KINDS:
             raise ValueError(f"unknown trend {self.trend!r}; choose from "
                              f"{', '.join(TREND_KINDS)}")
+        low, high = _TREND_PERIODS[self.trend == "htf_ema"]
+        if self.trend_period_min is None:
+            object.__setattr__(self, "trend_period_min", low)
+        if self.trend_period_max is None:
+            object.__setattr__(self, "trend_period_max", high)
+        super().__post_init__()
         self._htf_bars()
 
     def _htf_bars(self) -> int:
@@ -434,15 +445,17 @@ class TrendyKangarooSpace(PatternSpace):
             raise ValueError(f"bars_per_day must be 24, 6 or 1, not {self.bars_per_day}") from None
 
     def _pattern_dims(self) -> list[Dim]:
-        return [Dim("trend_period", self.trend_period_min, self.trend_period_max, log=True)]
+        return [Dim("trend_period", float(self.trend_period_min),  # type: ignore[arg-type]
+                    float(self.trend_period_max), log=True)]  # type: ignore[arg-type]
 
     def _make(self, zone, params, **kw):
         return TrendyKangaroo(zone, float(params["trend_period"]), trend=self.trend,
                               size_mult=self.size_mult, htf_bars=self._htf_bars(), **kw)
 
     def _extra_lookback(self) -> int:
+        # one trend period; the strategy's 3x warm-up only reads bars before the window
         htf = self._htf_bars() if self.trend == "htf_ema" else 1
-        return math.ceil(self.trend_period_max * 3 * htf)
+        return math.ceil(float(self.trend_period_max) * htf)  # type: ignore[arg-type]
 
 
 SPACES: dict[str, type] = {cls.name: cls for cls in (
