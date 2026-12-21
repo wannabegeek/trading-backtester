@@ -233,8 +233,10 @@ def last_kiss(o, h, lo, c, atr, finder, *, kiss_bars, buffer=0.1):
     return _run(_kiss, o, h, lo, c, atr, finder, kiss_bars=kiss_bars, buffer=buffer)
 
 
-def at_zone(finder: ZoneFinder, cand: Candidate) -> bool:
+def at_zone(finder: ZoneFinder, cand: Candidate, close: float) -> bool:
+    """The pattern's extreme sits in a zone that is support below the pattern bar's
+    ``close`` (longs) or resistance above it (shorts)."""
     z = finder.containing(cand.bar, cand.extreme)
     if z is None:
         return False
-    return z.level < cand.entry if cand.direction > 0 else z.level > cand.entry
+    return z.level < close if cand.direction > 0 else z.level > close

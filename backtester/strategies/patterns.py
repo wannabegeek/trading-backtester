@@ -95,7 +95,7 @@ class PatternStrategy(Strategy):
         for cd in self.candidates(o, h, lo, c, a, finder, market):
             if cd.bar < w:
                 continue
-            if self.use_zones and self.needs_zone_check and not at_zone(finder, cd):
+            if self.use_zones and self.needs_zone_check and not at_zone(finder, cd, c[cd.bar]):
                 continue
             risk = abs(cd.entry - cd.stop)
             z = finder.next_beyond(cd.bar, cd.entry, cd.direction, self.min_rr * risk)

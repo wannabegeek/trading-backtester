@@ -159,12 +159,18 @@ def test_last_kiss_bearish_mirror():
 
 # ---- at_zone --------------------------------------------------------------------
 
-def test_at_zone_requires_zone_below_entry_for_longs_above_for_shorts():
-    f = stub(ZONE)
-    assert at_zone(f, Candidate(5, 1, 11.0, 9.0, 10.0))
-    assert not at_zone(f, Candidate(5, 1, 11.0, 9.0, 12.0))
-    assert not at_zone(f, Candidate(5, 1, 9.0, 11.0, 10.0))
-    assert at_zone(f, Candidate(5, -1, 9.0, 11.0, 10.0))
+def test_at_zone_requires_zone_below_close_for_longs_above_for_shorts():
+    f = stub(ZONE)  # level 10.0
+    assert at_zone(f, Candidate(5, 1, 11.0, 9.0, 10.0), 10.5)
+    assert not at_zone(f, Candidate(5, 1, 11.0, 9.0, 12.0), 10.5)
+    assert not at_zone(f, Candidate(5, 1, 9.0, 11.0, 10.0), 9.5)
+    assert at_zone(f, Candidate(5, -1, 9.0, 11.0, 10.0), 9.5)
+
+
+def test_at_zone_level_between_close_and_entry_is_not_support():
+    f = stub(ZONE)  # level 10.0: below the long's entry (high) 11.0 but above its close
+    assert not at_zone(f, Candidate(5, 1, 11.0, 9.0, 10.0), 9.9)
+    assert not at_zone(f, Candidate(5, -1, 9.0, 11.0, 10.0), 10.1)  # mirrored
 
 
 # ---- no look-ahead --------------------------------------------------------------
