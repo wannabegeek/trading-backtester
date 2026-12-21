@@ -180,6 +180,7 @@ def when(r: RunInfo) -> str:
 # ---- logging ----------------------------------------------------------------------
 
 RESULT_COLUMNS = ("position", "gross", "trading_cost", "financing", "net", "entry_price")
+EXIT_COLUMN = "exit_price"  # added later: older logged runs lack it
 
 
 def result_frame(strategy: BacktestResult, buy_hold: BacktestResult) -> pl.DataFrame:
@@ -189,6 +190,8 @@ def result_frame(strategy: BacktestResult, buy_hold: BacktestResult) -> pl.DataF
         for c, v in zip(RESULT_COLUMNS, (r.positions, r.gross, r.trading_cost, r.financing,
                                          r.net, r.entry_prices), strict=True):
             cols[prefix + c] = v.numpy()
+        if r.exit_prices is not None:
+            cols[prefix + EXIT_COLUMN] = r.exit_prices.numpy()
     return pl.DataFrame(cols)
 
 
@@ -203,7 +206,10 @@ def frame_results(df: pl.DataFrame, periods_per_year: float) -> tuple[BacktestRe
     for prefix in ("", "bh_"):
         t = [torch.tensor(df[prefix + c].to_numpy(), dtype=torch.float64)
              for c in RESULT_COLUMNS]
-        out.append(BacktestResult(t[0], t[1], t[2], t[3], t[4], times, t[5], periods_per_year))
+        exit_prices = (torch.tensor(df[prefix + EXIT_COLUMN].to_numpy(), dtype=torch.float64)
+                       if prefix + EXIT_COLUMN in df.columns else None)
+        out.append(BacktestResult(t[0], t[1], t[2], t[3], t[4], times, t[5], periods_per_year,
+                                  exit_prices))
     return out[0], out[1]
 
 

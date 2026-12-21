@@ -18,6 +18,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from backtester.engine.backtest import Fills
 from backtester.engine.market import Market
 
 
@@ -67,6 +68,10 @@ class Strategy(nn.Module):
 
     def positions(self, market: Market, soft: bool = False) -> torch.Tensor:
         raise NotImplementedError
+
+    def execution(self, market: Market) -> tuple[torch.Tensor, Fills | None]:
+        """Hard positions plus optional intrabar fill prices, for evaluation."""
+        return self.positions(market, soft=False), None
 
     def warmup(self) -> int:
         """Bars of history the strategy needs before its first live position."""

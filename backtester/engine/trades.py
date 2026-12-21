@@ -28,6 +28,7 @@ def trade_log(result: BacktestResult) -> pl.DataFrame:
     gross = r.gross.numpy()
     trading, fin = r.trading_cost.numpy(), r.financing.numpy()
     prices, times = r.entry_prices.numpy(), r.entry_times
+    exits = None if r.exit_prices is None else r.exit_prices.numpy()
     if np.isnan(p).any():
         raise ValueError("positions contain NaN")
     rows = []
@@ -55,7 +56,8 @@ def trade_log(result: BacktestResult) -> pl.DataFrame:
             "size": float(abs(p[i])),
             "entry_time": times[i], "exit_time": times[exit_idx],
             "entry_price": float(prices[i]),
-            "exit_price": float(prices[j + 1]) if j + 1 < n else float("nan"),
+            "exit_price": (float("nan") if j + 1 >= n
+                           else float(prices[j + 1] if exits is None else exits[j])),
             "bars": j - i + 1,
             "gross_return": float(np.prod(1 + gross[seg]) - 1),
             "costs": float(costs), "net_return": net_ret,
