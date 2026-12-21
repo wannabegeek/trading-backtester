@@ -56,13 +56,17 @@ def _oos(run: RunInfo) -> pl.DataFrame | None:
 
 def pooled_returns(runs: list[RunInfo]) -> pl.DataFrame:
     """Per-pair net returns on a common time axis, and their equal-weight mean as ``net``."""
-    frames = [f for f in (_oos(r) for r in runs) if f is not None]
+    loaded = [(r, _oos(r)) for r in runs]
+    frames = [f for _, f in loaded if f is not None]
     if not frames:
         return pl.DataFrame({"entry_time": [], "net": []},
                             schema={"entry_time": pl.Datetime("us"), "net": pl.Float64})
     df = frames[0]
     for f in frames[1:]:
         df = df.join(f, on="entry_time", how="full", coalesce=True)
+    # a run without returns stays in the divisor as a pair that never traded
+    df = df.with_columns([pl.lit(0.0).alias(f"net_{r.instrument}")
+                          for r, f in loaded if f is None])
     pair_cols = [c for c in df.columns if c != "entry_time"]
     df = df.with_columns(pl.col(pair_cols).fill_null(0.0)).sort("entry_time")
     return df.with_columns((pl.sum_horizontal(pair_cols) / len(pair_cols)).alias("net"))

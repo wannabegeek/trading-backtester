@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 
 from backtester import pooled as pooled_cli
 from backtester.config import load_settings
-from backtester.dashboard import pooled
+from backtester.dashboard import charts, pooled
 from backtester.dashboard.compare import luck_threshold
 from backtester.metrics.deflated import probabilistic_sharpe, return_moments
 from backtester.tracking.mlflow_log import _experiment_id, tracking_uri
@@ -162,3 +162,33 @@ def test_cli_prints_table(env, monkeypatch, capsys):
     assert pooled_cli.main(["--strategy", "kangaroo_tail", "--timeframe", "4h"]) == 0
     out = capsys.readouterr().out
     assert "EURUSD" in out and "GBPUSD" in out
+
+
+def test_run_without_returns_counts_as_a_pair_that_never_traded(env):
+    rid = log_run(env["settings"], "USDJPY", [0.0] * 4, sharpe=0.1, trades=3,
+                  start_time=5_000_000)
+    client = mlflow.MlflowClient(tracking_uri=tracking_uri(env["settings"]))
+    # a run logged without the artifact: same params, nothing attached
+    bare = client.create_run(client.get_run(rid).info.experiment_id, start_time=6_000_000)
+    for k, v in client.get_run(rid).data.params.items():
+        client.log_param(bare.info.run_id, k, "AUDUSD" if k == "instrument" else v)
+    client.log_metric(bare.info.run_id, "oos_sharpe", 0.1)
+    client.log_metric(bare.info.run_id, "oos_trades", 4)
+    runs = list_runs(env["settings"])
+    pool = [r for r in pooled.latest_per_pair(runs)[key_of(env["runs"])]
+            if r.instrument in ("EURUSD", "GBPUSD", "AUDUSD")]
+    assert len(pool) == 3
+    df = pooled.pooled_returns(pool)
+    assert df["net_AUDUSD"].to_list() == [0.0] * 5
+    np.testing.assert_allclose(df["net"].to_numpy(),
+                               np.array([0.005, 0.02, 0.0, 0.0, 0.015]) * 2 / 3)
+    s = pooled.pooled_summary(pool, runs)
+    assert (s["pairs"], s["trades"]) == (3, 21)
+
+
+def test_pooled_equity_chart_draws_the_compounded_net(env):
+    runs = pooled.latest_per_pair(env["runs"])[key_of(env["runs"])]
+    df = pooled.pooled_returns(runs)
+    fig = charts.equity_chart(pooled.pooled_result(df), None, title="t", name="Pooled")
+    assert len(fig.data) == 1
+    assert fig.data[0].y[-1] == pytest.approx(np.prod(1 + df["net"].to_numpy()))
