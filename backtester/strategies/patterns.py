@@ -102,7 +102,8 @@ class PatternStrategy(Strategy):
             target = z.level if z is not None else cd.entry + cd.direction * self.target_r * risk
             setups.append(Setup(cd.bar, cd.direction, cd.entry, cd.stop, target))
         sim = simulate(o, h, lo, setups, max_hold=self.max_hold, entry_bars=self.entry_bars,
-                       long_only=self.long_only)
+                       long_only=self.long_only,
+                       half_spread=market.spread_open.numpy() / 2)
         self._cache = (market, setups, finder, sim)
         return self._cache
 

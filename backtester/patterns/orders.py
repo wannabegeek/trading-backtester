@@ -3,6 +3,14 @@
 A setup at bar s places a stop order at its close. The order is live in bars
 s+1 ... s+entry_bars and fills at max(open, entry) (mirrored for shorts). If
 the entry bar also reaches the stop, the trade is stopped out in that bar.
+
+Bars are mid prices; entry, stop and target are execution prices. With
+``half_spread`` (per bar, e.g. ``spread_open / 2``) each level triggers on the side
+that trades it: a long entry when the ask (mid + half spread) reaches it, long exits
+when the bid does (shorts mirrored); gap checks use the bid/ask open the same way.
+Fills at a level are recorded as the mid-equivalent (a buy at X as X - half spread,
+a sell as X + half spread), and fills at the open as the mid open, because the
+engine charges half a spread at every fill. Without it, triggers use mids.
 From the next bar on: a gap through the stop exits at the open, a gap through
 the target exits at the target, and a bar containing both stop and target is a
 stop. After ``max_hold`` bars the trade exits at the next bar's open, unless that
@@ -63,8 +71,9 @@ def _valid(s: Setup) -> bool:
 
 def simulate(open: np.ndarray, high: np.ndarray, low: np.ndarray, setups: list[Setup],
              *, max_hold: int = 20, entry_bars: int = 1,
-             long_only: bool = False) -> SimResult:
+             long_only: bool = False, half_spread: np.ndarray | None = None) -> SimResult:
     T = len(open)
+    hs = np.zeros(T) if half_spread is None else np.asarray(half_spread, dtype=float)
     pos = np.zeros(T)
     f_entry = np.full(T, np.nan)
     f_exit = np.full(T, np.nan)
@@ -83,27 +92,29 @@ def simulate(open: np.ndarray, high: np.ndarray, low: np.ndarray, setups: list[S
         Op, H, L = views[d]
 
         last = min(s.bar + entry_bars, T - 1)
-        eb = next((b for b in range(s.bar + 1, last + 1) if H[b] >= entry), -1)
+        # In the long view the entry buys at the ask (mid + hs), exits sell at the bid.
+        eb = next((b for b in range(s.bar + 1, last + 1) if H[b] + hs[b] >= entry), -1)
         if eb < 0:
             free = s.bar + entry_bars  # the order stays live through its last bar
             continue
-        fill = max(Op[eb], entry)
+        # recorded as mids: the engine charges the half spread at each fill
+        fill = Op[eb] if Op[eb] + hs[eb] >= entry else entry - hs[eb]
 
         exit_bar, exit_px, reason, intrabar = -1, math.nan, "open", False
-        if L[eb] <= stop:
-            exit_bar, exit_px, reason, intrabar = eb, stop, "stop", True
+        if L[eb] - hs[eb] <= stop:
+            exit_bar, exit_px, reason, intrabar = eb, stop + hs[eb], "stop", True
         else:
             for b in range(eb + 1, T):
-                if Op[b] <= stop:
+                if Op[b] - hs[b] <= stop:
                     exit_bar, exit_px, reason = b, Op[b], "stop"
-                elif Op[b] >= target:
-                    exit_bar, exit_px, reason, intrabar = b, target, "target", True
+                elif Op[b] - hs[b] >= target:
+                    exit_bar, exit_px, reason, intrabar = b, target + hs[b], "target", True
                 elif b - eb >= max_hold:
                     exit_bar, exit_px, reason = b, Op[b], "time"
-                elif L[b] <= stop:
-                    exit_bar, exit_px, reason, intrabar = b, stop, "stop", True
-                elif H[b] >= target:
-                    exit_bar, exit_px, reason, intrabar = b, target, "target", True
+                elif L[b] - hs[b] <= stop:
+                    exit_bar, exit_px, reason, intrabar = b, stop + hs[b], "stop", True
+                elif H[b] - hs[b] >= target:
+                    exit_bar, exit_px, reason, intrabar = b, target + hs[b], "target", True
                 else:
                     continue
                 break

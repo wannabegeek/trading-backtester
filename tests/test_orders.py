@@ -255,3 +255,98 @@ def test_gap_through_stop_at_the_time_stop_bar_is_a_stop():
     rows[5] = (8.0, 8.4, 7.9)
     t = simulate(*bars(rows), [long_setup()], max_hold=3).trades[0]
     assert (t.reason, t.exit_bar, t.exit) == ("stop", 5, 8.0)
+
+
+# ---- levels are execution prices: triggers on bid/ask (F2) --------------------------
+
+HS = 0.2  # half spread in the hand-built cases below
+
+
+def test_long_target_touched_only_by_the_mid_high_does_not_fill():
+    rows = flat(12)
+    rows[2] = (10.0, 11.5, 10.0)
+    rows[4] = (11.0, 15.1, 10.5)  # mid high 15.1 >= 15, but the bid high 14.9 < 15
+    hs = np.full(len(rows), HS)
+    t = simulate(*bars(rows), [long_setup()], half_spread=hs).trades[0]
+    assert not (t.reason == "target" and t.exit_bar == 4)
+    t0 = simulate(*bars(rows), [long_setup()]).trades[0]  # on mids it would have filled
+    assert (t0.reason, t0.exit_bar) == ("target", 4)
+
+
+def test_long_stop_reached_only_by_the_bid_low_fills():
+    rows = flat(12)
+    rows[2] = (10.0, 11.5, 10.0)
+    rows[3] = (10.5, 10.8, 9.1)  # mid low 9.1 > 9, bid low 8.9 <= 9
+    hs = np.full(len(rows), HS)
+    r = simulate(*bars(rows), [long_setup()], half_spread=hs)
+    t = r.trades[0]
+    assert (t.reason, t.exit_bar) == ("stop", 3)
+    # sold at the bid 9.0: recorded as the mid 9.2; the engine's half spread makes it 9.0
+    assert r.fills.exit[3].item() == 9.0 + HS
+    assert t.exit == 9.0 + HS
+    t0 = simulate(*bars(rows), [long_setup()]).trades[0]
+    assert t0.exit_bar != 3
+
+
+def test_long_entry_triggers_on_the_ask_and_records_the_mid():
+    rows = flat(8)
+    rows[2] = (10.0, 10.9, 10.0)  # mid high 10.9 < 11, ask high 11.1 >= 11
+    hs = np.full(len(rows), HS)
+    r = simulate(*bars(rows), [long_setup()], half_spread=hs)
+    assert r.trades[0].entry_bar == 2
+    assert r.fills.entry[2].item() == 11.0 - HS  # bought at the ask 11.0
+    assert simulate(*bars(rows), [long_setup()]).trades == []
+
+
+def test_gap_fills_stay_at_the_mid_open():
+    rows = flat(10)
+    rows[2] = (10.9, 11.6, 10.8)  # ask open 11.1 is beyond the entry: fill at the open
+    rows[3] = (8.85, 8.9, 8.5)    # bid open 8.65 below the stop: exit at the open
+    hs = np.full(len(rows), HS)
+    r = simulate(*bars(rows), [long_setup()], half_spread=hs)
+    t = r.trades[0]
+    assert (t.entry, t.reason, t.exit_bar, t.exit) == (10.9, "stop", 3, 8.85)
+    assert torch.isnan(r.fills.exit[2])  # exit at bar 3's open
+
+
+def test_short_triggers_mirror_long():
+    rows = flat(12)
+    rows[2] = (10.0, 10.0, 9.1)   # mid low 9.1 > 9, bid low 8.9 <= 9: short entry at 9.0
+    rows[3] = (8.0, 8.2, 5.1)     # mid low 5.1 > 5, ask low 5.3 > 5: no target
+    rows[4] = (7.0, 10.85, 6.0)   # mid high 10.85 < 11, ask high 11.05 >= 11: stop
+    hs = np.full(len(rows), HS)
+    s = Setup(bar=1, direction=-1, entry=9.0, stop=11.0, target=5.0)
+    r = simulate(*bars(rows), [s], half_spread=hs)
+    t = r.trades[0]
+    assert (t.entry_bar, t.entry) == (2, 9.0 + HS)  # sold at the bid 9.0
+    assert (t.reason, t.exit_bar, t.exit) == ("stop", 4, 11.0 - HS)  # bought at the ask 11
+
+
+def test_target_exit_through_engine_nets_the_level_return_once():
+    """Spread on: the engine's half spread per fill turns the recorded mids back into
+    the levels, so a long target trade nets target/entry - 1 (no second spread)."""
+    entry, stop, target, hs = 1.1000, 1.0950, 1.1100, 0.00005
+    rows = [(1.0990, 1.0995, 1.0985)] * 8
+    rows[2] = (1.0990, 1.1002, 1.0985)  # ask high 1.10025 >= entry
+    rows[3] = (1.1050, 1.1110, 1.1040)  # bid high 1.11095 >= target
+    o, h, lo = bars(rows)
+    T = len(o)
+    half = np.full(T, hs)
+    s = Setup(bar=1, direction=1, entry=entry, stop=stop, target=target)
+    t_ = lambda a: torch.tensor(a, dtype=torch.float64)  # noqa: E731
+    m = Market("X", "1h", np.arange(T).astype("datetime64[h]").astype("datetime64[us]"),
+               t_(o), t_(h), t_(lo), t_(o), t_(2 * half))
+    costs = CostModel(slippage_bps=0.0)
+
+    def net(sim):
+        res = run_backtest(m, torch.tensor(sim.positions, dtype=torch.float64), costs,
+                           sim.fills)
+        return float(np.prod(1 + res.net.numpy()) - 1)
+
+    r = simulate(o, h, lo, [s], half_spread=half)
+    assert [(x.reason, x.entry_bar, x.exit_bar) for x in r.trades] == [("target", 2, 3)]
+    want = target / entry - 1
+    assert abs(net(r) - want) < 1e-6
+    # without the conversion the spread is paid on top: about 2 * hs / entry worse
+    r0 = simulate(o, h, lo, [s])
+    assert net(r0) < want - 1.5 * hs / entry

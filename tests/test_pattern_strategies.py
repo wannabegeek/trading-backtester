@@ -126,11 +126,25 @@ def test_soft_raises(name, walk):
 @pytest.mark.parametrize("name", NAMES)
 def test_trades_respect_stop_and_target(name, walk):
     sim = BUILDERS[name]().simulation(walk)
-    o = walk.open.numpy()
+    o, hs = walk.open.numpy(), walk.spread_open.numpy() / 2
     closed = [x for x in sim.trades if x.exit_bar >= 0]
     assert closed
     for x in closed:
-        assert x.exit in (x.stop, x.target, o[x.exit_bar])
+        # levels are execution prices, recorded as mids (a sell at X is the mid X + hs)
+        h = x.direction * hs[x.exit_bar]
+        assert x.exit in (x.stop + h, x.target + h, o[x.exit_bar])
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_orders_trigger_on_bid_and_ask(name, walk):
+    from backtester.patterns.orders import simulate
+    s = BUILDERS[name]()
+    setups, _ = s.setups(walk)
+    want = simulate(walk.open.numpy(), walk.high.numpy(), walk.low.numpy(), setups,
+                    max_hold=s.max_hold, entry_bars=s.entry_bars,
+                    half_spread=walk.spread_open.numpy() / 2)
+    got = s.simulation(walk).trades
+    assert [repr(x) for x in got] == [repr(x) for x in want.trades]  # NaN-safe
 
 
 @pytest.mark.parametrize("name", NAMES)
