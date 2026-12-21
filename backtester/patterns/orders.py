@@ -115,7 +115,9 @@ def simulate(open: np.ndarray, high: np.ndarray, low: np.ndarray, setups: list[S
         trades.append(TradeInfo(
             s.bar, eb, exit_bar, d, float(d * fill),
             float(d * exit_px) if exit_bar >= 0 else math.nan, s.stop, s.target, reason))
-        free = exit_bar if exit_bar >= 0 else T
+        # An intrabar exit in bar b holds the position through b, so the next order may
+        # only be placed at b+1 to keep a flat step between trades.
+        free = (exit_bar + 1 if intrabar else exit_bar) if exit_bar >= 0 else T
 
     fills = Fills(torch.tensor(f_entry, dtype=torch.float64),
                   torch.tensor(f_exit, dtype=torch.float64))

@@ -210,3 +210,28 @@ def test_sim_result_through_engine():
             path = [t.entry, *o[t.entry_bar + 1:t.exit_bar + 1], t.exit]
             want = np.prod([1 - (b / a - 1) for a, b in zip(path, path[1:], strict=False)]) - 1
         assert abs(got - want) < 1e-12
+
+
+def test_back_to_back_trades_have_a_flat_step_and_two_round_trips():
+    from backtester.engine.trades import trade_log
+
+    rows = flat(14)
+    rows[2] = (10.0, 11.5, 10.0)
+    rows[3] = (10.5, 15.5, 10.0)   # target, intrabar exit in bar 3
+    rows[5] = (10.0, 11.5, 10.0)   # second entry in bar 5
+    rows[6] = (10.5, 15.5, 10.0)   # target again
+    o, h, lo = bars(rows)
+    # Setup at bar 3 (the exit bar) is refused; bar 4 is the earliest allowed.
+    r = simulate(o, h, lo, [long_setup(bar=1), long_setup(bar=3), long_setup(bar=4)])
+    assert [t.entry_bar for t in r.trades] == [2, 5]
+    assert r.positions[3] == 0.0
+    T = len(o)
+    t_ = lambda a: torch.tensor(a, dtype=torch.float64)  # noqa: E731
+    m = Market("X", "1h", np.arange(T).astype("datetime64[h]").astype("datetime64[us]"),
+               t_(o), t_(h), t_(lo), t_(o), torch.zeros(T, dtype=torch.float64))
+    costs = CostModel(slippage_bps=1.0)
+    res = run_backtest(m, torch.tensor(r.positions, dtype=torch.float64), costs, r.fills)
+    assert res.trading_cost.sum().item() > 0
+    # two round trips = four unit turnovers at 1bp each
+    assert abs(res.trading_cost.sum().item() - 4e-4) < 1e-12
+    assert len(trade_log(res)) == 2
