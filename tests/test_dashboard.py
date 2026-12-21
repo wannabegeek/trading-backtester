@@ -329,3 +329,96 @@ def test_macd_price_chart_has_an_indicator_panel(rules_env):
                              f.validate_trades, levels=f.strategy.panel_levels())
     panel = [t for t in fig.data if t.yaxis == "y2"]
     assert {t.name for t in panel} == {"MACD", "signal"}
+
+
+# ---- pattern strategies ---------------------------------------------------------
+
+PATTERN_SPACES = {"kangaroo_tail": {"zone_days_max": "30", "swing_max": "4"},
+                  "trendy_kangaroo": {"zone_days_max": "30", "swing_max": "4",
+                                      "trend_period_max": "60"}}
+
+
+def pattern_bars(timeframe: str, step_hours: int, n=4000, seed=3,
+                 start="2019-01-07") -> pl.DataFrame:
+    """Bars with realistic wicks and injected patterns, as a store DataFrame.
+
+    The walk is generated per bar, so each timeframe gets its own (patterns would be
+    diluted by resampling hourly noise into 4h bars).
+    """
+    from tests.test_pattern_strategies import pattern_walk
+    m = pattern_walk(n=n, seed=seed, inject=0.08)
+    ts = np.datetime64(start, "us") + np.arange(n) * np.timedelta64(step_hours, "h")
+    half = 0.00005
+    mid = lambda t: t.numpy()  # noqa: E731
+    df = pl.DataFrame({
+        "instrument": "EURUSD", "timeframe": timeframe,
+        "timestamp": pl.Series(ts).dt.replace_time_zone("UTC"),
+        "bid_open": mid(m.open) - half, "bid_high": mid(m.high) - half,
+        "bid_low": mid(m.low) - half, "bid_close": mid(m.close) - half,
+        "ask_open": mid(m.open) + half, "ask_high": mid(m.high) + half,
+        "ask_low": mid(m.low) + half, "ask_close": mid(m.close) + half,
+        "volume": 100.0, "source": "dukascopy",
+    })
+    return df.select(list(BAR_SCHEMA)).cast(BAR_SCHEMA)
+
+
+@pytest.fixture(scope="module")
+def pattern_env(tmp_path_factory):
+    from backtester.optimise.search import make_space
+    root = tmp_path_factory.mktemp("dash_patterns")
+    toml = root / "settings.toml"
+    toml.write_text(f'[data]\nroot = "{root / "data"}"\n\n[holdout]\n'
+                    f'cutoff = "2024-07-01T00:00:00Z"\n'
+                    f'access_log = "{root / "data" / "holdout.jsonl"}"\n')
+    settings = load_settings(toml)
+    store = BarStore(settings.data_root)
+    store.write(pattern_bars("1h", 1, n=8000, seed=4))
+    store.write(pattern_bars("4h", 4))
+    market = Market.from_bars(load_bars("EURUSD", "4h", settings=settings))
+    runs = {}
+    for name, fields in PATTERN_SPACES.items():
+        space = make_space(name, {**fields, "bars_per_day": "6"})
+        wf = walk_forward(market, space, CostModel(), train_years=1, validate_years=0.5,
+                          n_trials=4, seed=0, min_trades=1, random_runs=3)
+        runs[name] = (wf, log_walk_forward(wf, settings=settings, experiment="walk_forward",
+                                           extra_params={"bars_start": "none",
+                                                         "bars_end": "none"}))
+    return {"toml": toml, "settings": settings, "runs": runs}
+
+
+def _pattern_run(pattern_env, name):
+    run_id = pattern_env["runs"][name][1]
+    return next(r for r in list_runs(pattern_env["settings"]) if r.run_id == run_id)
+
+
+@pytest.mark.parametrize("name", list(PATTERN_SPACES))
+def test_replay_reproduces_pattern_runs(pattern_env, name):
+    wf, _ = pattern_env["runs"][name]
+    rep = replay_run(_pattern_run(pattern_env, name), pattern_env["settings"])
+    assert rep.warnings == []
+    assert rep.space.name == name
+    assert len(rep.folds) == len(wf.folds)
+    for got, want in zip(rep.folds, wf.folds, strict=True):
+        assert got.validate_summary["sharpe"] == pytest.approx(want.validate["sharpe"])
+    torch.testing.assert_close(rep.oos.net, wf.oos.net)
+
+
+@pytest.mark.parametrize("name", list(PATTERN_SPACES))
+@pytest.mark.parametrize("page", ["trades.py", "performance.py", "metrics.py",
+                                  "robustness.py", "compare.py", "reserve.py"])
+def test_pattern_pages_render(pattern_env, monkeypatch, name, page):
+    monkeypatch.setenv("BACKTESTER_SETTINGS", str(pattern_env["toml"]))
+    at = AppTest.from_file(str(APP / "views" / page), default_timeout=120)
+    at.session_state["run_id"] = pattern_env["runs"][name][1]
+    at.run()
+    assert not at.exception, at.exception
+
+
+@pytest.mark.parametrize("name", list(PATTERN_SPACES))
+def test_trades_chart_has_zone_and_stop_lines(pattern_env, name):
+    rep = replay_run(_pattern_run(pattern_env, name), pattern_env["settings"])
+    f = rep.folds[0]
+    v0, v1 = f.fold.validate
+    fig = charts.price_chart(rep.bars[v0:v1], indicator_lines(f.strategy, rep.market, v0, v1),
+                             f.validate_trades)
+    assert {"support", "resistance", "stop", "target"} <= {t.name for t in fig.data}
