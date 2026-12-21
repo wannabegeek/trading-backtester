@@ -14,6 +14,7 @@ import torch
 from backtester.engine import CostModel, Market
 from backtester.metrics import sharpe_ratio
 from backtester.optimise.evaluate import backtest_window
+from backtester.patterns.zones import ZoneParams
 from backtester.strategies import (
     BollingerReversion,
     DonchianBreakout,
@@ -21,6 +22,15 @@ from backtester.strategies import (
     MACDCrossover,
     RSIReversion,
     Strategy,
+)
+from backtester.strategies.patterns import (
+    TREND_KINDS,
+    BigBelt,
+    BigShadow,
+    KangarooTail,
+    LastKiss,
+    TrendyKangaroo,
+    WammieMoolah,
 )
 
 
@@ -50,6 +60,8 @@ class _Space:
 
     name: ClassVar[str]
     gradient: ClassVar[bool] = False    # True if the gradient search can tune it
+    default_min_trades: ClassVar[int] = 10
+    daily_validate_years: ClassVar[float] = 1.0
 
     def dimensions(self) -> list[Dim]:
         raise NotImplementedError
@@ -237,8 +249,206 @@ class DonchianSpace(_Space):
         return int(self.entry_max)
 
 
+# ---- Naked Forex pattern spaces ------------------------------------------------
+
+# bars_per_day -> bars in one higher-timeframe bar (1h->4h, 4h->1d, 1d->1w)
+_HTF_BARS = {24.0: 4, 6.0: 6, 1.0: 5}
+
+
+@dataclass(frozen=True)
+class PatternSpace(_Space):
+    """Zone dimensions shared by every pattern strategy, then the pattern's own.
+
+    ``zone_days`` is a look-back in days, turned into bars with ``bars_per_day``
+    (1 / 6 / 24 for 1d / 4h / 1h), so one range suits every timeframe.
+    """
+
+    tol_min: float = 0.1
+    tol_max: float = 1.5
+    zone_days_min: float = 20.0
+    zone_days_max: float = 250.0
+    swing_min: int = 2
+    swing_max: int = 10
+    touches_min: int = 2
+    touches_max: int = 5
+    bandwidth_min: float = 0.1
+    bandwidth_max: float = 1.0
+    confidence_min: float = 0.0
+    confidence_max: float = 0.8
+    use_zones: bool = True
+    use_density: bool = True
+    long_only: bool = False
+    bars_per_day: float = 1.0
+    buffer: float = 0.1
+    min_rr: float = 1.0
+    target_r: float = 2.0
+    max_hold: int = 20
+    entry_bars: int = 1
+    default_min_trades: ClassVar[int] = 5
+    daily_validate_years: ClassVar[float] = 2.0
+
+    def __post_init__(self):
+        self._check()
+        if self.zone_days_min <= 0 or self.bars_per_day <= 0:
+            raise ValueError("need zone_days_min > 0 and bars_per_day > 0")
+
+    def _pattern_dims(self) -> list[Dim]:
+        return []
+
+    def _make(self, zone: ZoneParams, params: dict[str, Any], **kw: Any) -> Strategy:
+        raise NotImplementedError
+
+    def _extra_lookback(self) -> int:
+        return 0
+
+    def dimensions(self) -> list[Dim]:
+        dims = [Dim("tol", self.tol_min, self.tol_max),
+                Dim("zone_days", self.zone_days_min, self.zone_days_max, log=True),
+                Dim("swing", self.swing_min, self.swing_max, integer=True),
+                Dim("touches", self.touches_min, self.touches_max, integer=True)]
+        if self.use_density:
+            dims += [Dim("bandwidth", self.bandwidth_min, self.bandwidth_max),
+                     Dim("confidence", self.confidence_min, self.confidence_max)]
+        return dims + self._pattern_dims()
+
+    def from_params(self, params: dict[str, Any]) -> Strategy:
+        common = dict(swing=int(round(float(params["swing"]))),
+                      lookback=max(1, round(float(params["zone_days"]) * self.bars_per_day)),
+                      tol=float(params["tol"]), touches=int(round(float(params["touches"]))))
+        if self.use_density:
+            zone = ZoneParams(**common, bandwidth=float(params["bandwidth"]),
+                              confidence=float(params["confidence"]))
+        else:
+            zone = ZoneParams(**common, confidence=0.0, use_density=False)
+        return self._make(zone, params, use_zones=self.use_zones, long_only=self.long_only,
+                          buffer=self.buffer, min_rr=self.min_rr, target_r=self.target_r,
+                          max_hold=self.max_hold, entry_bars=self.entry_bars)
+
+    def max_lookback(self) -> int:
+        return (math.ceil(self.zone_days_max * self.bars_per_day) + int(self.swing_max)
+                + self._extra_lookback())
+
+
+class _NeedsZones:
+    """Mixin for spaces whose pattern is made of zones."""
+
+    def _require_zones(self) -> None:
+        if not self.use_zones:  # type: ignore[attr-defined]
+            raise ValueError(f"{self.name} is defined by zones; "  # type: ignore[attr-defined]
+                             "use_zones=false makes no sense")
+
+
+@dataclass(frozen=True)
+class KangarooTailSpace(PatternSpace):
+    size_mult_min: float = 1.0
+    size_mult_max: float = 3.0
+    room: int = 7
+    name: ClassVar[str] = "kangaroo_tail"
+
+    def _pattern_dims(self) -> list[Dim]:
+        return [Dim("size_mult", self.size_mult_min, self.size_mult_max)]
+
+    def _make(self, zone, params, **kw):
+        return KangarooTail(zone, float(params["size_mult"]), room=self.room, **kw)
+
+
+@dataclass(frozen=True)
+class BigShadowSpace(PatternSpace):
+    room_min: int = 5
+    room_max: int = 30
+    name: ClassVar[str] = "big_shadow"
+
+    def _pattern_dims(self) -> list[Dim]:
+        return [Dim("room", self.room_min, self.room_max, integer=True)]
+
+    def _make(self, zone, params, **kw):
+        return BigShadow(zone, int(round(float(params["room"]))), **kw)
+
+
+@dataclass(frozen=True)
+class WammieMoolahSpace(_NeedsZones, PatternSpace):
+    gap_min_min: int = 3
+    gap_min_max: int = 30
+    name: ClassVar[str] = "wammie_moolah"
+
+    def __post_init__(self):
+        super().__post_init__()
+        self._require_zones()
+
+    def _pattern_dims(self) -> list[Dim]:
+        return [Dim("gap_min", self.gap_min_min, self.gap_min_max, integer=True)]
+
+    def _make(self, zone, params, **kw):
+        return WammieMoolah(zone, int(round(float(params["gap_min"]))), **kw)
+
+
+@dataclass(frozen=True)
+class LastKissSpace(_NeedsZones, PatternSpace):
+    kiss_bars_min: int = 2
+    kiss_bars_max: int = 20
+    name: ClassVar[str] = "last_kiss"
+
+    def __post_init__(self):
+        super().__post_init__()
+        self._require_zones()
+
+    def _pattern_dims(self) -> list[Dim]:
+        return [Dim("kiss_bars", self.kiss_bars_min, self.kiss_bars_max, integer=True)]
+
+    def _make(self, zone, params, **kw):
+        return LastKiss(zone, int(round(float(params["kiss_bars"]))), **kw)
+
+
+@dataclass(frozen=True)
+class BigBeltSpace(PatternSpace):
+    size_mult_min: float = 1.0
+    size_mult_max: float = 3.0
+    name: ClassVar[str] = "big_belt"
+
+    def _pattern_dims(self) -> list[Dim]:
+        return [Dim("size_mult", self.size_mult_min, self.size_mult_max)]
+
+    def _make(self, zone, params, **kw):
+        return BigBelt(zone, float(params["size_mult"]), **kw)
+
+
+@dataclass(frozen=True)
+class TrendyKangarooSpace(PatternSpace):
+    trend_period_min: float = 20.0
+    trend_period_max: float = 200.0
+    trend: str = "ema"
+    size_mult: float = 1.5
+    name: ClassVar[str] = "trendy_kangaroo"
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.trend not in TREND_KINDS:
+            raise ValueError(f"unknown trend {self.trend!r}; choose from "
+                             f"{', '.join(TREND_KINDS)}")
+        self._htf_bars()
+
+    def _htf_bars(self) -> int:
+        try:
+            return _HTF_BARS[float(self.bars_per_day)]
+        except KeyError:
+            raise ValueError(f"bars_per_day must be 24, 6 or 1, not {self.bars_per_day}") from None
+
+    def _pattern_dims(self) -> list[Dim]:
+        return [Dim("trend_period", self.trend_period_min, self.trend_period_max, log=True)]
+
+    def _make(self, zone, params, **kw):
+        return TrendyKangaroo(zone, float(params["trend_period"]), trend=self.trend,
+                              size_mult=self.size_mult, htf_bars=self._htf_bars(), **kw)
+
+    def _extra_lookback(self) -> int:
+        htf = self._htf_bars() if self.trend == "htf_ema" else 1
+        return math.ceil(self.trend_period_max * 3 * htf)
+
+
 SPACES: dict[str, type] = {cls.name: cls for cls in (
-    EMACrossoverSpace, MACDSpace, RSIReversionSpace, BollingerSpace, DonchianSpace)}
+    EMACrossoverSpace, MACDSpace, RSIReversionSpace, BollingerSpace, DonchianSpace,
+    KangarooTailSpace, BigShadowSpace, WammieMoolahSpace, LastKissSpace, BigBeltSpace,
+    TrendyKangarooSpace)}
 
 
 def make_space(strategy: str, overrides: dict[str, str] | None = None) -> SearchSpace:
@@ -259,6 +469,8 @@ def make_space(strategy: str, overrides: dict[str, str] | None = None) -> Search
             kwargs[key] = str(text).lower() == "true"
         elif isinstance(default, int):
             kwargs[key] = int(float(text))
+        elif isinstance(default, str):
+            kwargs[key] = str(text)
         else:
             kwargs[key] = float(text)
     return cls(**kwargs)

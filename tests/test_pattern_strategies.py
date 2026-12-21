@@ -283,3 +283,72 @@ def test_memory_stays_small(name, walk):
     setups, finder = s.setups(walk)
     assert len(finder._cache) <= len(setups)  # at(t) only for targets at setup bars
     assert retained < 5_000_000
+
+
+# ---- search spaces -------------------------------------------------------------
+
+from backtester.optimise.search import (  # noqa: E402
+    SPACES,
+    TrendyKangarooSpace,
+    WammieMoolahSpace,
+    make_space,
+)
+
+PATTERN_SPACES = ["kangaroo_tail", "big_shadow", "wammie_moolah", "last_kiss", "big_belt",
+                  "trendy_kangaroo"]
+
+
+def _params(space):
+    return {d.name: (d.low if not d.integer else int(d.low)) for d in space.dimensions()}
+
+
+@pytest.mark.parametrize("name", PATTERN_SPACES)
+def test_zone_days_scale_with_timeframe(name):
+    daily = make_space(name)
+    hourly = make_space(name, {"bars_per_day": "24"})
+    p = {d.name: d.low for d in daily.dimensions()}
+    p["zone_days"] = 100.0
+    assert daily.from_params(p).zone.lookback == 100
+    assert hourly.from_params(p).zone.lookback == 2400
+    extra = (hourly.max_lookback() - daily.max_lookback())
+    assert extra >= 23 * 250
+
+
+@pytest.mark.parametrize("name", PATTERN_SPACES)
+def test_density_off_drops_two_dimensions(name):
+    on = make_space(name)
+    off = make_space(name, {"use_density": "false"})
+    gone = {d.name for d in on.dimensions()} - {d.name for d in off.dimensions()}
+    assert gone == {"bandwidth", "confidence"}
+    z = off.from_params(_params(off)).zone
+    assert z.use_density is False and z.confidence == 0.0 and z.bandwidth == ZoneParams().bandwidth
+
+
+def test_trend_choice_parsed():
+    assert make_space("trendy_kangaroo", {"trend": "zlema"}).trend == "zlema"
+    with pytest.raises(ValueError, match="unknown trend"):
+        make_space("trendy_kangaroo", {"trend": "sma"})
+
+
+def test_trendy_htf_bars_follow_timeframe_and_lookback():
+    s = make_space("trendy_kangaroo", {"trend": "htf_ema", "bars_per_day": "24"})
+    assert s.from_params(_params(s)).htf_bars == 4
+    assert make_space("trendy_kangaroo", {"bars_per_day": "6"}).from_params(
+        _params(make_space("trendy_kangaroo"))).htf_bars == 6
+    plain = make_space("trendy_kangaroo", {"bars_per_day": "24"})
+    assert s.max_lookback() - plain.max_lookback() == 200 * 3 * 3
+    with pytest.raises(ValueError):
+        TrendyKangarooSpace(bars_per_day=12.0)
+
+
+@pytest.mark.parametrize("cls", [WammieMoolahSpace, SPACES["last_kiss"]])
+def test_zone_defined_spaces_reject_no_zones(cls):
+    with pytest.raises(ValueError, match="zones"):
+        cls(use_zones=False)
+
+
+def test_pattern_spaces_defaults():
+    assert make_space("big_belt").default_min_trades == 5
+    assert make_space("big_belt").daily_validate_years == 2.0
+    assert make_space("macd").default_min_trades == 10
+    assert make_space("macd").daily_validate_years == 1.0
