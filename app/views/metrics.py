@@ -7,6 +7,7 @@ import streamlit as st
 
 from backtester.dashboard.app_state import current_replay
 from backtester.dashboard.charts import metrics_table
+from backtester.strategies.base import summarise
 
 rep = current_replay()
 run = rep.run
@@ -56,19 +57,17 @@ for f in rep.folds:
         "Fold": f.fold.index,
         "Validate from": str(rep.market.timestamps[v0])[:10],
         "Validate to": str(rep.market.timestamps[v1 - 1])[:10],
-        "Fast": f.params["fast_period"], "Slow": f.params["slow_period"],
         "Train Sharpe": f.train_summary["sharpe"],
         "Deflated": f.logged.get("deflated_sharpe", float("nan")) * 100,
         "Validate Sharpe": f.validate_summary["sharpe"],
         "Buy-and-hold Sharpe": f.buy_hold_summary["sharpe"],
         "Trades": int(f.validate_summary["trades"]),
         "Beats random": f.logged.get("strategy_percentile", float("nan")) * 100,
+        "Parameters": summarise(f.params),
     })
 st.dataframe(
     pl.DataFrame(rows), hide_index=True, width="stretch",
     column_config={
-        "Fast": st.column_config.NumberColumn(format="%.1f"),
-        "Slow": st.column_config.NumberColumn(format="%.1f"),
         "Train Sharpe": st.column_config.NumberColumn(format="%.2f"),
         "Validate Sharpe": st.column_config.NumberColumn(format="%.2f"),
         "Buy-and-hold Sharpe": st.column_config.NumberColumn(format="%.2f"),

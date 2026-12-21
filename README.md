@@ -85,19 +85,31 @@ Strategies are PyTorch modules. `strategy.positions(market, soft=True)` gives sm
 
 ## Walk-forward validation
 
-Tune EMA crossover with Optuna and judge it out of sample:
+Tune a strategy with Optuna and judge it out of sample:
 
 ```bash
 python -m backtester.validate EURUSD 4h
 python -m backtester.validate EURUSD 1h --train-years 3 --validate-years 0.5 --trials 200 --long-only
+python -m backtester.validate EURUSD 1d --strategy donchian_breakout
+python -m backtester.validate EURUSD 4h --space slow_max=400 --space bias_corrected=true
 ```
 
-For each fold, Optuna tunes the fast and slow periods on the training window (maximising Sharpe after costs; trials with fewer than `--min-trades` trades are discarded). The winning parameters are then run, untouched, on the next window and compared with:
+| `--strategy` | Rule | Searched |
+|---|---|---|
+| `ema_crossover` (default) | long when the fast EMA is above the slow one, short when below | slow period, fast/slow ratio |
+| `macd` | long when the MACD line is above its signal line, short when below | slow period, fast/slow ratio, signal period |
+| `rsi_reversion` | long when RSI < 50 − band, short when RSI > 50 + band, out when RSI is back at 50 | RSI period, band |
+| `bollinger_reversion` | long below the lower Bollinger band, short above the upper, out at the middle | window, width (standard deviations) |
+| `donchian_breakout` | long on a close above the previous N-bar high, short below the N-bar low; out on the opposite M-bar channel (M ≤ N) | entry channel N, exit ratio M/N |
+
+`--space key=value` changes a search setting, such as a range (`slow_max=400`, `window_min=5`) or a flag (`bias_corrected=true`); an unknown key lists the valid ones. `--long-only` works for every strategy.
+
+For each fold, Optuna tunes the strategy's parameters on the training window (maximising Sharpe after costs; trials with fewer than `--min-trades` trades are discarded). The winning parameters are then run, untouched, on the next window and compared with:
 
 - **buy-and-hold** over the same window
 - **random entries** with the same number of trades and the same holding periods (`--random-runs`, default 100). "Beats random" is the share of those runs the strategy out-performed.
 
-Defaults: 4 years of training, 1 year of validation, rolling forward a year at a time (`--anchored` grows the training window instead), and a gap of `--slow-max` bars between them (the longest lookback searched). Indicators warm up on the bars before each window, so every window is traded from its first bar. The validation windows tile the out-of-sample period, so the final table stitches them into one out-of-sample record of the whole tune-then-trade process.
+Defaults: 4 years of training, 1 year of validation, rolling forward a year at a time (`--anchored` grows the training window instead), and a gap between them of the longest lookback searched (e.g. `slow_max` bars). Indicators warm up on the bars before each window, so every window is traded from its first bar. The validation windows tile the out-of-sample period, so the final table stitches them into one out-of-sample record of the whole tune-then-trade process.
 
 Every run is logged to MLflow under `data/mlflow/`: one run per walk-forward (set-up, out-of-sample metrics, total trial count, git commit) with a nested run per fold. Browse them with:
 

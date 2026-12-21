@@ -5,12 +5,16 @@ the shape of the surface. A regular grid does: an edge worth trusting sits
 on a broad plateau, where nearby parameters do nearly as well, not on a
 lone spike. Running the same grid on the validation window shows whether
 the parameters that did well in training kept doing well afterwards.
+
+The grid covers a search space's first two dimensions; any others are held
+at the given (usually the chosen) values.
 """
 
 from __future__ import annotations
 
 import itertools
 import math
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -18,30 +22,45 @@ import polars as pl
 from backtester.engine import CostModel, Market
 from backtester.metrics import sharpe_ratio
 from backtester.optimise.evaluate import backtest_window
-from backtester.optimise.search import EMACrossoverSpace, count_trades
+from backtester.optimise.search import Dim, SearchSpace, count_trades
+from backtester.strategies.base import summarise
 
 
-def grid_axes(space: EMACrossoverSpace, slow_steps: int = 24,
-              ratio_steps: int = 16) -> dict[str, np.ndarray]:
-    """Slow period on a log scale, fast ratio on a linear one, as in the search."""
-    return {"slow_period": np.geomspace(space.slow_min, space.slow_max, slow_steps),
-            "fast_ratio": np.linspace(space.fast_ratio_min, space.fast_ratio_max, ratio_steps)}
+def grid_dims(space: SearchSpace) -> tuple[Dim, Dim]:
+    dims = space.dimensions()
+    if len(dims) < 2:
+        raise ValueError("a landscape needs at least two searched parameters")
+    return dims[0], dims[1]
 
 
-def parameter_grid(space: EMACrossoverSpace, market: Market,
-                   windows: dict[str, tuple[int, int]], costs: CostModel | None = None, *,
-                   slow_steps: int = 24, ratio_steps: int = 16) -> pl.DataFrame:
+def axis_values(dim: Dim, steps: int) -> np.ndarray:
+    """``steps`` points across a dimension (log-spaced if it's searched that way)."""
+    v = (np.geomspace if dim.log else np.linspace)(dim.low, dim.high, steps)
+    return np.unique(np.round(v)) if dim.integer else v
+
+
+def grid_axes(space: SearchSpace, steps: tuple[int, int] = (24, 16)) -> dict[str, np.ndarray]:
+    x, y = grid_dims(space)
+    return {x.name: axis_values(x, steps[0]), y.name: axis_values(y, steps[1])}
+
+
+def parameter_grid(space: SearchSpace, market: Market, windows: dict[str, tuple[int, int]],
+                   costs: CostModel | None = None, *, fixed: dict[str, Any] | None = None,
+                   steps: tuple[int, int] = (24, 16)) -> pl.DataFrame:
     """Backtest every grid point on each window.
 
-    Returns one row per point: slow_period, fast_ratio, fast_period, and for each
-    window name ``w``: ``w_sharpe`` and ``w_trades``.
+    Returns one row per point: the two grid parameters, ``label`` (the
+    strategy's parameters as text) and, for each window name ``w``,
+    ``w_sharpe`` and ``w_trades``. ``fixed`` supplies the other parameters.
     """
-    axes = grid_axes(space, slow_steps, ratio_steps)
+    axes = grid_axes(space, steps)
+    (xn, xs), (yn, ys) = axes.items()
     rows = []
-    for slow, ratio in itertools.product(axes["slow_period"], axes["fast_ratio"]):
-        params = {"slow_period": float(slow), "fast_ratio": float(ratio)}
+    for xv, yv in itertools.product(xs, ys):
+        params = {**(fixed or {}), xn: float(xv), yn: float(yv)}
         strategy = space.from_params(params)
-        row = {**params, "fast_period": float(strategy.describe()["fast_period"])}
+        row: dict[str, Any] = {xn: float(xv), yn: float(yv),
+                               "label": summarise(strategy.describe())}
         for name, (a, b) in windows.items():
             r = backtest_window(strategy, market, a, b, costs)
             row[f"{name}_sharpe"] = sharpe_ratio(r.net.numpy(), r.periods_per_year)
@@ -50,30 +69,47 @@ def parameter_grid(space: EMACrossoverSpace, market: Market,
     return pl.DataFrame(rows)
 
 
-def nearest_cell(grid: pl.DataFrame, params: dict[str, float]) -> tuple[int, int]:
-    """(slow index, ratio index) of the grid point nearest ``params`` (log scale for slow)."""
-    slows = np.sort(grid["slow_period"].unique().to_numpy())
-    ratios = np.sort(grid["fast_ratio"].unique().to_numpy())
-    i = int(np.argmin(np.abs(np.log(slows) - math.log(params["slow_period"]))))
-    j = int(np.argmin(np.abs(ratios - params["fast_ratio"])))
+def _axes(grid: pl.DataFrame) -> tuple[str, str]:
+    return grid.columns[0], grid.columns[1]
+
+
+def axis_points(grid: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    x, y = _axes(grid)
+    return np.sort(grid[x].unique().to_numpy()), np.sort(grid[y].unique().to_numpy())
+
+
+def nearest_cell(grid: pl.DataFrame, params: dict[str, float],
+                 log_x: bool = True) -> tuple[int, int]:
+    """(x index, y index) of the grid point nearest ``params``."""
+    x, y = _axes(grid)
+    xs, ys = axis_points(grid)
+    if log_x:
+        i = int(np.argmin(np.abs(np.log(xs) - math.log(params[x]))))
+    else:
+        i = int(np.argmin(np.abs(xs - params[x])))
+    j = int(np.argmin(np.abs(ys - params[y])))
     return i, j
 
 
+def grid_matrix(grid: pl.DataFrame, column: str) -> np.ndarray:
+    """``column`` as an (x, y) matrix, axes in ascending order."""
+    x, y = _axes(grid)
+    g = grid.sort(x, y)
+    return g[column].to_numpy().reshape(g[x].n_unique(), -1)
+
+
 def sharpe_matrix(grid: pl.DataFrame, column: str) -> np.ndarray:
-    """``column`` as a (slow, ratio) matrix, axes in ascending order."""
-    g = grid.sort("slow_period", "fast_ratio")
-    n_slow = g["slow_period"].n_unique()
-    return g[column].to_numpy().astype(float).reshape(n_slow, -1)
+    return grid_matrix(grid, column).astype(float)
 
 
 def neighbourhood_sharpe(grid: pl.DataFrame, column: str, params: dict[str, float],
-                         radius: int = 1) -> float:
+                         radius: int = 1, log_x: bool = True) -> float:
     """Mean of ``column`` over the grid cells within ``radius`` steps of ``params``.
 
     Close to the chosen Sharpe: a plateau. Far below it: a spike.
     """
     z = sharpe_matrix(grid, column)
-    i, j = nearest_cell(grid, params)
+    i, j = nearest_cell(grid, params, log_x)
     block = z[max(0, i - radius):i + radius + 1, max(0, j - radius):j + radius + 1]
     vals = block[np.isfinite(block)]
     return float(vals.mean()) if vals.size else float("nan")

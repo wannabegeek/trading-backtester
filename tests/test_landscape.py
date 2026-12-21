@@ -22,7 +22,7 @@ SPACE = EMACrossoverSpace(slow_min=10, slow_max=80)
 
 
 def test_grid_axes_follow_the_search_space():
-    ax = grid_axes(SPACE, 5, 4)
+    ax = grid_axes(SPACE, (5, 4))
     assert ax["slow_period"][0] == pytest.approx(10) and ax["slow_period"][-1] == pytest.approx(80)
     assert np.allclose(np.diff(np.log(ax["slow_period"])), np.log(8) / 4)  # log spaced
     assert ax["fast_ratio"].tolist() == pytest.approx(np.linspace(0.1, 0.8, 4).tolist())
@@ -32,7 +32,7 @@ def test_grid_axes_follow_the_search_space():
 def grid():
     m = market_4h(2)
     return m, parameter_grid(SPACE, m, {"train": (100, 1500), "validate": (1600, 2500)},
-                             CostModel(), slow_steps=5, ratio_steps=4)
+                             CostModel(), steps=(5, 4))
 
 
 def test_grid_backtests_every_point_on_every_window(grid):
@@ -41,6 +41,7 @@ def test_grid_backtests_every_point_on_every_window(grid):
     assert {"train_sharpe", "train_trades", "validate_sharpe", "validate_trades"} <= set(g.columns)
     row = g.row(7, named=True)
     s = SPACE.from_params(row)
+    assert row["label"].startswith("fast ")
     r = backtest_window(s, m, 1600, 2500, CostModel())
     assert row["validate_sharpe"] == pytest.approx(sharpe_ratio(r.net.numpy(),
                                                                 r.periods_per_year))

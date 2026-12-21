@@ -28,10 +28,13 @@ c[2].metric("Best out-of-sample Sharpe",
             "-" if table.is_empty() or table["OOS Sharpe"][0] is None
             else f"{table['OOS Sharpe'][0]:.2f}")
 
-f1, f2 = st.columns(2)
+f0, f1, f2 = st.columns(3)
+strategies = f0.multiselect("Strategy", sorted(table["Strategy"].unique()), key="cmp_strategy")
 inst = f1.multiselect("Instrument", sorted(table["Instrument"].unique()), key="cmp_inst")
 tfs = f2.multiselect("Timeframe", ["1h", "4h", "1d"], key="cmp_tf")
 shown = table
+if strategies:
+    shown = shown.filter(pl.col("Strategy").is_in(strategies))
 if inst:
     shown = shown.filter(pl.col("Instrument").is_in(inst))
 if tfs:
@@ -53,10 +56,10 @@ pct = lambda label: st.column_config.NumberColumn(label, format="percent")  # no
 st.dataframe(
     shown.with_columns(pl.col("P(Sharpe > 0)", "Deflated") * 100),
     key="compare_table", on_select=_select, selection_mode="single-row",
-    hide_index=True, width="stretch",
-    column_order=["Logged", "Instrument", "Timeframe", "OOS Sharpe", "P(Sharpe > 0)",
+    hide_index=True, width="stretch", height="content",
+    column_order=["Strategy", "Instrument", "Timeframe", "OOS Sharpe", "P(Sharpe > 0)",
                   "Deflated", "Buy-and-hold Sharpe", "OOS return", "Max drawdown", "Trials",
-                  "Folds", "OOS from", "OOS to", "Strategy", "Setup"],
+                  "Folds", "OOS from", "OOS to", "Setup", "Logged"],
     column_config={
         "OOS Sharpe": st.column_config.NumberColumn(format="%.2f"),
         "Buy-and-hold Sharpe": st.column_config.NumberColumn(format="%.2f"),

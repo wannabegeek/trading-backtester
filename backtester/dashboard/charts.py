@@ -3,7 +3,8 @@
 Colour by job (validated for light and dark surfaces):
 
 * polarity (up/down candles, long/short, gain/loss): blue <-> red, grey midpoint
-* series identity: blue (strategy), orange (buy-and-hold / fast EMA), violet (slow EMA)
+* series identity: blue (strategy), orange (buy-and-hold / first indicator),
+  violet (second indicator), aqua (third)
 """
 
 from __future__ import annotations
@@ -11,12 +12,16 @@ from __future__ import annotations
 import numpy as np
 import plotly.graph_objects as go
 import polars as pl
+from plotly.subplots import make_subplots
 
 from backtester.engine import BacktestResult
 from backtester.metrics.report import METRIC_ROWS, format_metric, max_drawdown
+from backtester.strategies.base import IndicatorLine
 
 BLUE, ORANGE, VIOLET = "#257de0", "#f47230", "#6a4ce2"
+AQUA = "#00b894"
 POS, NEG, MID = "#257de0", "#ec4647", "#efefef"
+LINE_COLOURS = (ORANGE, VIOLET, AQUA)  # indicator lines on the price chart, by group
 INK2 = "#666666"
 
 
@@ -47,22 +52,42 @@ def time_gaps(x: np.ndarray) -> list[dict]:
     return [{"bounds": [str(x[i] + step), str(x[i + 1])]} for i in np.flatnonzero(d > 1.5 * step)]
 
 
-def price_chart(bars: pl.DataFrame, lines: dict[str, np.ndarray], trades: pl.DataFrame,
-                x_range: tuple | None = None, title: str = "") -> go.Figure:
+def _label(name: str) -> str:
+    return name.replace("_period", " period").replace("_", " ")
+
+
+def price_chart(bars: pl.DataFrame, lines: dict[str, IndicatorLine], trades: pl.DataFrame,
+                x_range: tuple | None = None, title: str = "",
+                levels: list[float] | tuple = ()) -> go.Figure:
     """Candles with indicator lines, entry/exit markers and a shaded band per trade.
 
     ``bars`` needs timestamp and mid open/high/low/close; each line in ``lines``
-    must have one value per bar (lines that don't match are skipped).
+    must have one value per bar (lines that don't match are skipped). Lines
+    marked ``panel`` go in a panel under the price, with ``levels`` as
+    reference lines.
     """
     x = _naive(bars["timestamp"])
-    fig = go.Figure(go.Candlestick(
+    lines = {k: v for k, v in lines.items() if len(v.values) == len(x)}
+    has_panel = any(v.panel for v in lines.values())
+    fig = (make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.72, 0.28],
+                         vertical_spacing=0.03) if has_panel else go.Figure())
+    price = dict(row=1, col=1) if has_panel else {}
+    fig.add_trace(go.Candlestick(
         x=x, open=bars["open"], high=bars["high"], low=bars["low"], close=bars["close"],
         name="price", increasing=dict(line=dict(color=POS, width=1), fillcolor=POS),
-        decreasing=dict(line=dict(color=NEG, width=1), fillcolor=NEG), showlegend=False))
-    for (name, values), color in zip(lines.items(), (ORANGE, VIOLET), strict=False):
-        if len(values) == len(x):
-            fig.add_trace(go.Scatter(x=x, y=values, name=name, mode="lines",
-                                     line=dict(color=color, width=2)))
+        decreasing=dict(line=dict(color=NEG, width=1), fillcolor=NEG), showlegend=False),
+        **price)
+    colours: dict[str, str] = {}
+    for name, line in lines.items():
+        colour = colours.setdefault(line.group, LINE_COLOURS[len(colours) % len(LINE_COLOURS)])
+        fig.add_trace(go.Scatter(
+            x=x, y=np.asarray(line.values, dtype=float), name=name, mode="lines",
+            line=dict(color=colour, width=1.5 if line.dash else 2,
+                      dash="dash" if line.dash else None)),
+            **(dict(row=2, col=1) if line.panel else price))
+    if has_panel:
+        for level in levels:
+            fig.add_hline(y=level, line=dict(color=INK2, width=1, dash="dot"), row=2, col=1)
     if trades.height:
         t_in, t_out = _naive(trades["entry_time"]), _naive(trades["exit_time"])
         closed = ~np.isnan(trades["exit_price"].to_numpy())
@@ -70,7 +95,7 @@ def price_chart(bars: pl.DataFrame, lines: dict[str, np.ndarray], trades: pl.Dat
             fig.add_trace(go.Scatter(
                 x=t_out[closed], y=trades["exit_price"].to_numpy()[closed], mode="markers",
                 name="exit", marker=dict(symbol="x-thin", size=10,
-                                         line=dict(width=2, color=INK2))))
+                                         line=dict(width=2, color=INK2))), **price)
         for direction, symbol, color in (("long", "triangle-up", POS),
                                          ("short", "triangle-down", NEG)):
             m = (trades["direction"] == direction).to_numpy()
@@ -79,10 +104,13 @@ def price_chart(bars: pl.DataFrame, lines: dict[str, np.ndarray], trades: pl.Dat
                     x=t_in[m], y=trades["entry_price"].to_numpy()[m], mode="markers",
                     name=f"{direction} entry",
                     marker=dict(symbol=symbol, size=12, color=color,
-                                line=dict(width=2, color="white"))))
-        for t0, t1, d in zip(t_in, t_out, trades["direction"], strict=True):
-            fig.add_vrect(x0=t0, x1=t1, fillcolor=POS if d == "long" else NEG, opacity=0.08,
-                          line_width=0, layer="below")
+                                line=dict(width=2, color="white"))), **price)
+        # one shaded band per trade, set in one go (add_vrect is slow per call)
+        fig.update_layout(shapes=[
+            dict(type="rect", xref="x", yref="paper", x0=t0, x1=t1, y0=0, y1=1,
+                 fillcolor=POS if d == "long" else NEG, opacity=0.08, line_width=0,
+                 layer="below")
+            for t0, t1, d in zip(t_in, t_out, trades["direction"], strict=True)])
     fig.update_xaxes(rangeslider_visible=False, rangebreaks=time_gaps(x))
     if x_range is not None:
         fig.update_xaxes(range=list(x_range))
@@ -91,8 +119,10 @@ def price_chart(bars: pl.DataFrame, lines: dict[str, np.ndarray], trades: pl.Dat
         if m.any():
             pad = 0.1 * float(bars["high"].to_numpy()[m].max() - bars["low"].to_numpy()[m].min())
             fig.update_yaxes(range=[float(bars["low"].to_numpy()[m].min()) - pad,
-                                    float(bars["high"].to_numpy()[m].max()) + pad])
-    return _layout(fig, title, 620, "price")
+                                    float(bars["high"].to_numpy()[m].max()) + pad], **price)
+    fig = _layout(fig, title, 720 if has_panel else 620, None)
+    fig.update_yaxes(title="price", **price)
+    return fig
 
 
 def equity_chart(strategy: BacktestResult, baseline: BacktestResult,
@@ -173,43 +203,46 @@ def fold_sharpe_chart(folds: list[int], train: list[float], validate: list[float
 
 
 def landscape_heatmap(grid: pl.DataFrame, window: str, chosen: dict[str, float],
-                      limit: float, trials: pl.DataFrame | None = None,
-                      title: str = "") -> go.Figure:
-    """Sharpe over the (slow period, fast ratio) grid for one window.
+                      limit: float, trials: pl.DataFrame | None = None, title: str = "",
+                      log_x: bool = True) -> go.Figure:
+    """Sharpe over a parameter grid (its first two columns) for one window.
 
     ``limit`` sets a symmetric colour range, so several heatmaps share a scale.
     The chosen parameters are starred; Optuna's trials, if given, are dots.
     """
-    from backtester.optimise.landscape import sharpe_matrix
-    g = grid.sort("slow_period", "fast_ratio")
-    slows = np.sort(g["slow_period"].unique().to_numpy())
-    ratios = np.sort(g["fast_ratio"].unique().to_numpy())
-    z = sharpe_matrix(g, f"{window}_sharpe").T                       # rows: ratio
-    trades = sharpe_matrix(g, f"{window}_trades").T
-    fast = sharpe_matrix(g, "fast_period").T
+    from backtester.optimise.landscape import axis_points, grid_matrix, sharpe_matrix
+    xn, yn = grid.columns[0], grid.columns[1]
+    xs, ys = axis_points(grid)
+    z = sharpe_matrix(grid, f"{window}_sharpe").T                     # rows: y
+    trades = grid_matrix(grid, f"{window}_trades").T
+    label = grid_matrix(grid, "label").T
     fig = go.Figure(go.Heatmap(
-        x=slows, y=ratios, z=z, zmid=0, zmin=-limit, zmax=limit,
+        x=xs, y=ys, z=z, zmid=0, zmin=-limit, zmax=limit,
         colorscale=[[0, NEG], [0.5, MID], [1, POS]], xgap=1, ygap=1,
-        customdata=np.dstack([fast, trades]),
-        hovertemplate=("slow %{x:.1f}, fast %{customdata[0]:.1f} (ratio %{y:.2f})<br>"
-                       "Sharpe %{z:.2f}, %{customdata[1]:.0f} trades<extra></extra>"),
+        customdata=np.dstack([label, trades]),
+        hovertemplate=("%{customdata[0]}<br>Sharpe %{z:.2f}, %{customdata[1]} trades"
+                       "<extra></extra>"),
         colorbar=dict(title="Sharpe", thickness=12)))
-    if trials is not None and trials.height:
+    if trials is not None and trials.height and {xn, yn} <= set(trials.columns):
         t = trials.filter(pl.col("state") == "complete")
         fig.add_trace(go.Scatter(
-            x=t["slow_period"], y=t["fast_ratio"], mode="markers", name="Optuna trials",
+            x=t[xn], y=t[yn], mode="markers", name="Optuna trials",
             marker=dict(size=5, color="rgba(0,0,0,0)", line=dict(width=1, color=INK2)),
-            hovertemplate="trial: slow %{x:.1f}, ratio %{y:.2f}<extra></extra>"))
+            hovertemplate=f"trial: {_label(xn)} %{{x:.4g}}, {_label(yn)} %{{y:.3g}}"
+                          "<extra></extra>"))
     fig.add_trace(go.Scatter(
-        x=[chosen["slow_period"]], y=[chosen["fast_ratio"]], mode="markers", name="chosen",
+        x=[chosen[xn]], y=[chosen[yn]], mode="markers", name="chosen",
         marker=dict(symbol="star", size=16, color="#111111", line=dict(width=2, color="white")),
-        hovertemplate="chosen: slow %{x:.1f}, ratio %{y:.2f}<extra></extra>"))
-    nice = [v for v in (2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000)
-            if slows[0] * 0.9 <= v <= slows[-1] * 1.1]
-    fig.update_xaxes(type="log", title="slow period (bars)", tickvals=nice,
-                     ticktext=[str(v) for v in nice])
-    fig.update_yaxes(range=[ratios[0] - 0.03, ratios[-1] + 0.03])
+        hovertemplate=f"chosen: {_label(xn)} %{{x:.4g}}, {_label(yn)} %{{y:.3g}}"
+                      "<extra></extra>"))
+    if log_x:
+        nice = [v for v in (2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000)
+                if xs[0] * 0.9 <= v <= xs[-1] * 1.1]
+        fig.update_xaxes(type="log", tickvals=nice, ticktext=[str(v) for v in nice])
+    step = (ys[-1] - ys[0]) / max(1, len(ys) - 1)
+    fig.update_yaxes(range=[ys[0] - step, ys[-1] + step])
     fig.update_layout(hovermode="closest", legend=dict(y=1.02))
     fig = _layout(fig, title, 420, None)
-    fig.update_yaxes(title="fast / slow")
+    fig.update_xaxes(title=_label(xn))
+    fig.update_yaxes(title=_label(yn))
     return fig

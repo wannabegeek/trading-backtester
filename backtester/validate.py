@@ -1,7 +1,15 @@
-"""Command line: walk-forward optimisation of EMA crossover, logged to MLflow.
+"""Command line: walk-forward optimisation of a strategy, logged to MLflow.
 
     python -m backtester.validate EURUSD 4h
     python -m backtester.validate EURUSD 1h --train-years 3 --validate-years 0.5 --trials 200
+    python -m backtester.validate GBPUSD 1d --strategy donchian_breakout --long-only
+    python -m backtester.validate EURUSD 4h --strategy ema_crossover --space slow_max=400 \
+        --space bias_corrected=true
+
+Strategies: ema_crossover, macd, rsi_reversion, bollinger_reversion,
+donchian_breakout. ``--space`` overrides a setting of the strategy's search
+space (its ranges, e.g. slow_min / slow_max, and flags); an unknown setting
+is an error that lists the valid ones.
 
 For each fold, Optuna tunes the strategy on the training window and the
 winner is judged, untouched, on the next window, against buy-and-hold and
@@ -21,25 +29,32 @@ from backtester.config import load_settings
 from backtester.data import load_bars
 from backtester.engine import CostModel, Market
 from backtester.optimise.runner import WalkForwardResult, walk_forward
-from backtester.optimise.search import EMACrossoverSpace
+from backtester.optimise.search import SPACES, make_space
 from backtester.run import format_table
+from backtester.strategies.base import summarise
 
 
 def fold_table(wf: WalkForwardResult) -> str:
-    head = (f"{'fold':>4}  {'validate':<23}  {'fast':>7} {'slow':>7}  {'train SR':>8}  "
-            f"{'deflated':>8}  {'val SR':>7}  {'B&H SR':>7}  {'val trades':>10}  "
-            f"{'beats random':>12}")
+    head = (f"{'fold':>4}  {'validate':<23}  {'train SR':>8}  {'deflated':>8}  {'val SR':>7}  "
+            f"{'B&H SR':>7}  {'val trades':>10}  {'beats random':>12}  parameters")
     lines = [head]
     sr = lambda v: "-" if v is None or math.isnan(v) else f"{v:.2f}"  # noqa: E731
     for f in wf.folds:
         v0, v1 = (str(t.astype("datetime64[D]")) for t in f.validate_times)
         lines.append(
-            f"{f.fold.index:>4}  {v0}..{v1}  {f.params['fast_period']:>7.1f} "
-            f"{f.params['slow_period']:>7.1f}  {sr(f.train['sharpe']):>8}  "
+            f"{f.fold.index:>4}  {v0}..{v1}  {sr(f.train['sharpe']):>8}  "
             f"{f.deflation.get('deflated_sharpe', float('nan')):>8.0%}  "
             f"{sr(f.validate['sharpe']):>7}  {sr(f.buy_hold['sharpe']):>7}  "
-            f"{int(f.validate['trades']):>10}  {f.random['strategy_percentile']:>12.0%}")
+            f"{int(f.validate['trades']):>10}  {f.random['strategy_percentile']:>12.0%}  "
+            f"{summarise(f.params)}")
     return "\n".join(lines)
+
+
+def _setting(text: str) -> tuple[str, str]:
+    key, sep, value = text.partition("=")
+    if not sep or not key:
+        raise argparse.ArgumentTypeError(f"expected key=value, got {text!r}")
+    return key.strip(), value.strip()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,9 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--min-trades", type=int, default=10, help="per training window")
     p.add_argument("--random-runs", type=int, default=100)
-    p.add_argument("--slow-min", type=float, default=10.0)
-    p.add_argument("--slow-max", type=float, default=200.0)
-    p.add_argument("--bias-corrected", action="store_true")
+    p.add_argument("--strategy", default="ema_crossover", choices=sorted(SPACES))
+    p.add_argument("--space", type=_setting, action="append", default=[], metavar="KEY=VALUE",
+                   help="override a search-space setting, e.g. slow_max=400 (repeatable)")
     p.add_argument("--long-only", action="store_true")
     p.add_argument("--commission-bps", type=float, default=0.0)
     p.add_argument("--slippage-bps", type=float, default=0.2)
@@ -69,15 +84,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-track", action="store_true", help="don't log to MLflow")
     args = p.parse_args(argv)
 
+    overrides = dict(args.space)
+    if args.long_only:
+        overrides["long_only"] = "true"
+    try:
+        space = make_space(args.strategy, overrides)
+    except (ValueError, TypeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
     bars = load_bars(args.instrument, args.timeframe, args.start, args.end)
     if bars.height < 3:
         print("Not enough bars. Have you run backtester.data.fetch?", file=sys.stderr)
         return 1
     market = Market.from_bars(bars)
     costs = CostModel(args.commission_bps, args.slippage_bps, args.swap_long, args.swap_short)
-    space = EMACrossoverSpace(args.slow_min, args.slow_max, bias_corrected=args.bias_corrected,
-                              long_only=args.long_only)
-    print(f"{market.instrument} {market.timeframe}: {len(market)} bars, "
+    print(f"{space.name} on {market.instrument} {market.timeframe}: {len(market)} bars, "
           f"{bars['timestamp'].min()} to {bars['timestamp'].max()}")
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)

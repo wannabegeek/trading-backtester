@@ -11,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 from backtester.config import load_settings
 from backtester.dashboard import charts
 from backtester.dashboard.compare import compare_table, luck_threshold, oos_stats
-from backtester.dashboard.replay import ema_lines, list_runs, replay_run
+from backtester.dashboard.replay import indicator_lines, list_runs, replay_run
 from backtester.data import load_bars
 from backtester.data.resample import resample
 from backtester.data.schema import BAR_SCHEMA, Timeframe
@@ -138,14 +138,18 @@ def test_replay_warns_when_data_has_changed(env, tmp_path):
     assert any("differs from the logged" in w for w in rep.warnings)
 
 
-def test_ema_lines_warm_up_on_earlier_bars():
+def test_indicator_lines_warm_up_on_earlier_bars():
     m = make_market(list(np.linspace(1.0, 2.0, 400)))
     from backtester.strategies import EMACrossover
     s = EMACrossover(5, 20)
-    fast, slow = ema_lines(s, m, 200, 300)
+    lines = indicator_lines(s, m, 200, 300)
+    fast, slow = lines["fast EMA"].values, lines["slow EMA"].values
     assert fast.shape == slow.shape == (100,)
     # rising prices: the fast average sits above the slow one from the first bar
     assert (fast > slow).all()
+    # the same values as computing over all bars and slicing
+    full = s.indicators(m)["fast EMA"].values[200:300]
+    torch.testing.assert_close(fast, full, rtol=1e-6, atol=1e-9)
 
 
 # ---- charts ---------------------------------------------------------------------
@@ -155,8 +159,7 @@ def test_price_chart_has_candles_lines_and_trade_markers(env):
     f = rep.folds[0]
     v0, v1 = f.fold.validate
     bars = rep.bars[v0:v1]
-    fast, slow = ema_lines(f.strategy, rep.market, v0, v1)
-    fig = charts.price_chart(bars, {"fast EMA": fast.numpy(), "slow EMA": slow.numpy()},
+    fig = charts.price_chart(bars, indicator_lines(f.strategy, rep.market, v0, v1),
                              f.validate_trades)
     kinds = [t.type for t in fig.data]
     assert kinds[0] == "candlestick"
@@ -172,10 +175,9 @@ def test_landscape_and_fold_charts(env):
     f = rep.folds[0]
     grid = parameter_grid(rep.space, rep.market, {"train": f.fold.train,
                                                   "validate": f.fold.validate},
-                          rep.costs, slow_steps=4, ratio_steps=3)
-    chosen = {"slow_period": f.params["slow_period"],
-              "fast_ratio": f.params["fast_period"] / f.params["slow_period"]}
-    fig = charts.landscape_heatmap(grid, "train", chosen, 1.0, rep.trials, title="Train")
+                          rep.costs, steps=(4, 3))
+    fig = charts.landscape_heatmap(grid, "train", f.search_params, 1.0, rep.trials,
+                                   title="Train")
     assert [t.type for t in fig.data] == ["heatmap", "scatter", "scatter"]
     assert fig.data[0].z.shape == (3, 4)  # rows: fast ratio, columns: slow period
     bars = charts.fold_sharpe_chart([0, 1], [1.0, 0.5], [-0.2, 0.1], [0.3, 0.0])
@@ -248,7 +250,7 @@ def test_trades_page_switches_timeframe(app_env):
     at = AppTest.from_file(str(APP / "views" / "trades.py"), default_timeout=60)
     at.session_state["run_id"] = app_env["run_id"]
     at.run()
-    at.selectbox(key="chart_tf").set_value("1h").run()
+    at.selectbox(key=f"chart_tf_{app_env['run_id']}").set_value("1h").run()
     assert not at.exception, at.exception
 
 
@@ -267,3 +269,63 @@ def test_main_app_with_no_runs_explains_what_to_do(tmp_path, monkeypatch):
 def test_sharpe_is_finite_in_fixture(env):
     # guard: the fixture's synthetic market must give a usable run
     assert math.isfinite(env["wf"].oos_summary["sharpe"])
+
+
+# ---- other strategies, end to end ---------------------------------------------
+
+@pytest.fixture(scope="module")
+def rules_env(tmp_path_factory):
+    """A separate store with a MACD and a Donchian walk-forward logged."""
+    from backtester.optimise.search import make_space
+    root = tmp_path_factory.mktemp("dash_rules")
+    toml = root / "settings.toml"
+    toml.write_text(f'[data]\nroot = "{root / "data"}"\n\n[holdout]\n'
+                    f'cutoff = "2024-07-01T00:00:00Z"\n'
+                    f'access_log = "{root / "data" / "holdout.jsonl"}"\n')
+    settings = load_settings(toml)
+    store = BarStore(settings.data_root)
+    hourly = synthetic_hourly(seed=11)
+    store.write(hourly)
+    store.write(resample(hourly, Timeframe.H4))
+    market = Market.from_bars(load_bars("EURUSD", "4h", settings=settings))
+    runs = {}
+    for name, space in (("macd", make_space("macd", {"slow_max": "60", "signal_max": "20"})),
+                        ("donchian_breakout", make_space("donchian_breakout",
+                                                         {"entry_max": "60"}))):
+        wf = walk_forward(market, space, CostModel(), train_years=1, validate_years=0.5,
+                          n_trials=6, seed=0, min_trades=1, random_runs=3)
+        runs[name] = (wf, log_walk_forward(wf, settings=settings, experiment="walk_forward"))
+    return {"toml": toml, "settings": settings, "runs": runs}
+
+
+@pytest.mark.parametrize("name", ["macd", "donchian_breakout"])
+def test_replay_reproduces_other_strategies(rules_env, name):
+    wf, run_id = rules_env["runs"][name]
+    run = next(r for r in list_runs(rules_env["settings"]) if r.run_id == run_id)
+    rep = replay_run(run, rules_env["settings"])
+    assert rep.warnings == []
+    assert rep.space.name == name
+    torch.testing.assert_close(rep.oos.net, wf.oos.net)
+    assert rep.folds[0].search_params == pytest.approx(wf.folds[0].best_params)
+
+
+@pytest.mark.parametrize("name", ["macd", "donchian_breakout"])
+@pytest.mark.parametrize("page", ["trades.py", "robustness.py", "metrics.py"])
+def test_pages_render_other_strategies(rules_env, monkeypatch, name, page):
+    monkeypatch.setenv("BACKTESTER_SETTINGS", str(rules_env["toml"]))
+    at = AppTest.from_file(str(APP / "views" / page), default_timeout=120)
+    at.session_state["run_id"] = rules_env["runs"][name][1]
+    at.run()
+    assert not at.exception, at.exception
+
+
+def test_macd_price_chart_has_an_indicator_panel(rules_env):
+    _, run_id = rules_env["runs"]["macd"]
+    run = next(r for r in list_runs(rules_env["settings"]) if r.run_id == run_id)
+    rep = replay_run(run, rules_env["settings"])
+    f = rep.folds[0]
+    v0, v1 = f.fold.validate
+    fig = charts.price_chart(rep.bars[v0:v1], indicator_lines(f.strategy, rep.market, v0, v1),
+                             f.validate_trades, levels=f.strategy.panel_levels())
+    panel = [t for t in fig.data if t.yaxis == "y2"]
+    assert {t.name for t in panel} == {"MACD", "signal"}

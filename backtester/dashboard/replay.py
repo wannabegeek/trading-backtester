@@ -18,17 +18,15 @@ from typing import Any
 
 import mlflow
 import polars as pl
-import torch
 
 from backtester.config import Settings
 from backtester.data import load_bars
 from backtester.engine import BacktestResult, CostModel, Market, concat_results, trade_log
-from backtester.indicators import bias_corrected_ema, ema
 from backtester.metrics import summary
 from backtester.optimise.evaluate import backtest_window
-from backtester.optimise.search import EMACrossoverSpace
+from backtester.optimise.search import EMACrossoverSpace, SearchSpace, space_from_logged
 from backtester.optimise.walkforward import Fold, walk_forward_folds
-from backtester.strategies import BuyAndHold, EMACrossover, Strategy
+from backtester.strategies import BuyAndHold, EMACrossover, IndicatorLine, Strategy
 from backtester.tracking.mlflow_log import git_state, tracking_dir, tracking_uri
 
 
@@ -66,7 +64,8 @@ class RunInfo:
 class ReplayedFold:
     fold: Fold
     strategy: Strategy
-    params: dict[str, Any]
+    params: dict[str, Any]           # the strategy's own description
+    search_params: dict[str, float]  # the values Optuna chose (empty for old runs)
     train: BacktestResult
     validate: BacktestResult
     buy_hold: BacktestResult
@@ -89,7 +88,7 @@ class Replay:
     buy_hold_oos: BacktestResult
     oos_summary: dict[str, float]
     buy_hold_oos_summary: dict[str, float]
-    space: EMACrossoverSpace | None = None
+    space: SearchSpace | None = None
     trials: pl.DataFrame | None = None  # every Optuna trial, if the run logged them
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -137,33 +136,25 @@ def _day(t) -> str:
     return str(t.astype("datetime64[D]"))
 
 
-def ema_lines(strategy: EMACrossover, market: Market, start: int,
-              end: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """The fast and slow EMAs for bars [start, end), warmed up on earlier bars
+def indicator_lines(strategy: Strategy, market: Market, start: int,
+                    end: int) -> dict[str, IndicatorLine]:
+    """The strategy's indicators for bars [start, end), warmed up on earlier bars
     exactly as the backtest does."""
     lo = max(0, start - strategy.warmup())
-    close = market.window(lo, end).close
-    avg = bias_corrected_ema if strategy.bias_corrected else ema
-    with torch.no_grad():
-        fast = avg(close, strategy.fast_alpha.to(close.dtype))
-        slow = avg(close, strategy.slow_alpha.to(close.dtype))
-    return fast[start - lo:], slow[start - lo:]
+    lines = strategy.indicators(market.window(lo, end))
+    return {k: IndicatorLine(v.values[start - lo:], v.group, v.panel, v.dash)
+            for k, v in lines.items()}
 
 
 def replay_run(run: RunInfo, settings: Settings) -> Replay:
     p = run.params
-    if run.strategy != "ema_crossover":
-        raise ValueError(f"don't know how to replay strategy {run.strategy!r}")
     bars = load_bars(run.instrument, run.timeframe, _opt(p.get("bars_start")),
                      _opt(p.get("bars_end")), settings=settings)
     market = Market.from_bars(bars)
     costs = CostModel(float(p["commission_bps"]), float(p["slippage_bps"]),
                       float(p["swap_long_annual"]), float(p["swap_short_annual"]),
                       _bool(p["use_spread"]))
-    space = EMACrossoverSpace(float(p["space_slow_min"]), float(p["space_slow_max"]),
-                              float(p["space_fast_ratio_min"]), float(p["space_fast_ratio_max"]),
-                              bias_corrected=_bool(p["space_bias_corrected"]),
-                              long_only=_bool(p["space_long_only"]))
+    space = space_from_logged(run.strategy, p)
     folds = walk_forward_folds(market.timestamps, float(p["train_years"]),
                                float(p["validate_years"]), int(p["gap_bars"]),
                                _bool(p["anchored"]))
@@ -186,14 +177,16 @@ def replay_run(run: RunInfo, settings: Settings) -> Replay:
         if child is None:
             continue
         cp = child.params
-        if "opt_slow_period" in cp:
-            strategy = space.from_params({"slow_period": float(cp["opt_slow_period"]),
-                                          "fast_ratio": float(cp["opt_fast_ratio"])})
-        else:  # runs logged before exact parameters were recorded
+        opt = {k[len("opt_"):]: float(v) for k, v in cp.items() if k.startswith("opt_")}
+        if opt:
+            strategy = space.from_params(opt)
+        elif isinstance(space, EMACrossoverSpace):  # logged before exact parameters were kept
             rounded = True
             strategy = EMACrossover(float(cp["fast_period"]), float(cp["slow_period"]),
                                     bias_corrected=space.bias_corrected,
                                     long_only=space.long_only)
+        else:
+            raise ValueError(f"fold {fold.index} of run {run.run_id} has no parameters")
         (a, b), (v0, v1) = fold.train, fold.validate
         if cp.get("validate_start") != _day(ts[v0]):
             warnings.append(f"fold {fold.index}: validation now starts {_day(ts[v0])}, "
@@ -203,7 +196,8 @@ def replay_run(run: RunInfo, settings: Settings) -> Replay:
         bh = backtest_window(BuyAndHold(), market, v0, v1, costs)
         val_trades = trade_log(val)
         rf = ReplayedFold(
-            fold=fold, strategy=strategy, params=strategy.describe(), train=train,
+            fold=fold, strategy=strategy, params=strategy.describe(), search_params=opt,
+            train=train,
             validate=val, buy_hold=bh, train_summary=summary(train),
             validate_summary=summary(val, val_trades), buy_hold_summary=summary(bh),
             train_trades=trade_log(train), validate_trades=val_trades,

@@ -34,15 +34,19 @@ def oos_stats(run: RunInfo) -> dict[str, float] | None:
 
 
 def _setup(p: dict[str, str]) -> str:
+    """The run's set-up in a line: windows, sides, and the search ranges."""
     bits = [f"{float(p.get('train_years', 'nan')):g}y train / "
             f"{float(p.get('validate_years', 'nan')):g}y validate"]
     if p.get("anchored") == "True":
         bits.append("anchored")
     bits.append("long only" if p.get("space_long_only") == "True" else "long/short")
-    if p.get("space_bias_corrected") == "True":
-        bits.append("bias-corrected")
-    bits.append(f"slow {float(p.get('space_slow_min', 'nan')):g}-"
-                f"{float(p.get('space_slow_max', 'nan')):g}")
+    space = {k[len("space_"):]: v for k, v in p.items() if k.startswith("space_")}
+    for key, value in space.items():
+        if key.endswith("_min") and f"{key[:-4]}_max" in space:
+            bits.append(f"{key[:-4].replace('_', ' ')} {float(value):g}-"
+                        f"{float(space[key[:-4] + '_max']):g}")
+        elif value == "True" and key != "long_only":
+            bits.append(key.replace("_", " "))
     return ", ".join(bits)
 
 

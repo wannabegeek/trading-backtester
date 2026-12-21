@@ -10,6 +10,7 @@ from backtester.config import load_settings
 from backtester.dashboard.app_state import current_replay
 from backtester.dashboard.charts import fold_sharpe_chart, landscape_heatmap
 from backtester.optimise.landscape import (
+    grid_dims,
     neighbourhood_sharpe,
     parameter_grid,
     rank_correlation,
@@ -68,26 +69,36 @@ else:
         })
 
 st.subheader("Parameter landscape")
-st.caption("Sharpe for a regular grid of EMA settings, on the fold's training window and on "
-           "its validation window. A trustworthy result sits on a broad blue plateau in "
-           "training that stays blue in validation; a lone spike is luck.")
+st.caption("Sharpe for a regular grid of the strategy's settings, on the fold's training "
+           "window and on its validation window. A trustworthy result sits on a broad blue "
+           "plateau in training that stays blue in validation; a lone spike is luck.")
 
 
 @st.cache_data(show_spinner="Backtesting the parameter grid...", max_entries=32)
 def _grid(run_id: str, fold: int, data_root: str, _rep=rep) -> pl.DataFrame:
     f = next(x for x in _rep.folds if x.fold.index == fold)
     return parameter_grid(_rep.space, _rep.market,
-                          {"train": f.fold.train, "validate": f.fold.validate}, _rep.costs)
+                          {"train": f.fold.train, "validate": f.fold.validate}, _rep.costs,
+                          fixed=f.search_params)
 
 
 fi = st.selectbox("Fold", range(len(rep.folds)), key="robust_fold",
                   format_func=lambda i: f"Fold {rep.folds[i].fold.index}")
 f = rep.folds[fi]
+if not f.search_params:
+    st.info("This run predates exact-parameter logging, so its landscape can't be drawn. "
+            "Run `python -m backtester.validate` again to get one.")
+    st.stop()
+x_dim, y_dim = grid_dims(rep.space)
+others = [d.name for d in rep.space.dimensions()[2:]]
+if others:
+    st.caption(f"The grid varies {x_dim.name} and {y_dim.name}; "
+               + ", ".join(f"{n} is held at {f.search_params[n]:.4g}" for n in others) + ".")
 grid = _grid(run.run_id, f.fold.index, str(load_settings().data_root), rep)
-chosen = {"slow_period": f.params["slow_period"],
-          "fast_ratio": f.params["fast_period"] / f.params["slow_period"]}
+chosen = f.search_params
+log_x = x_dim.log
 
-near = neighbourhood_sharpe(grid, "train_sharpe", chosen)
+near = neighbourhood_sharpe(grid, "train_sharpe", chosen, log_x=log_x)
 rho = rank_correlation(grid, "train_sharpe", "validate_sharpe")
 k = st.columns(4)
 k[0].metric("Chosen train Sharpe", f"{f.train_summary['sharpe']:.2f}")
@@ -106,6 +117,6 @@ limit = float(np.percentile(z, 98)) if z.size else 1.0
 trials = None if rep.trials is None else rep.trials.filter(pl.col("fold") == f.fold.index)
 left, right = st.columns(2)
 left.plotly_chart(landscape_heatmap(grid, "train", chosen, limit, trials,
-                                    title="Train"), width="stretch")
+                                    title="Train", log_x=log_x), width="stretch")
 right.plotly_chart(landscape_heatmap(grid, "validate", chosen, limit,
-                                     title="Validate"), width="stretch")
+                                     title="Validate", log_x=log_x), width="stretch")

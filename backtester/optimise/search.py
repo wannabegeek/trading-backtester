@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
 import numpy as np
 import optuna
@@ -12,20 +13,68 @@ import optuna
 from backtester.engine import CostModel, Market
 from backtester.metrics import sharpe_ratio
 from backtester.optimise.evaluate import backtest_window
-from backtester.strategies import EMACrossover, Strategy
+from backtester.strategies import (
+    BollingerReversion,
+    DonchianBreakout,
+    EMACrossover,
+    MACDCrossover,
+    RSIReversion,
+    Strategy,
+)
+
+
+@dataclass(frozen=True)
+class Dim:
+    """One searched parameter: a range, sampled on a log scale or not, whole or not."""
+
+    name: str
+    low: float
+    high: float
+    log: bool = False
+    integer: bool = False
 
 
 class SearchSpace(Protocol):
-    name: str
+    name: ClassVar[str]
 
+    def dimensions(self) -> list[Dim]: ...
     def build(self, trial: optuna.Trial) -> Strategy: ...
     def from_params(self, params: dict[str, Any]) -> Strategy: ...
     def max_lookback(self) -> int: ...
     def describe(self) -> dict[str, Any]: ...
 
 
+class _Space:
+    """Shared behaviour; subclasses are frozen dataclasses with a ``name``."""
+
+    name: ClassVar[str]
+
+    def dimensions(self) -> list[Dim]:
+        raise NotImplementedError
+
+    def from_params(self, params: dict[str, Any]) -> Strategy:
+        raise NotImplementedError
+
+    def build(self, trial: optuna.Trial) -> Strategy:
+        params: dict[str, Any] = {}
+        for d in self.dimensions():
+            if d.integer:
+                params[d.name] = trial.suggest_int(d.name, int(d.low), int(d.high), log=d.log)
+            else:
+                params[d.name] = trial.suggest_float(d.name, d.low, d.high, log=d.log)
+        return self.from_params(params)
+
+    def describe(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)  # type: ignore[call-overload]
+
+    def _check(self) -> None:
+        for d in self.dimensions():
+            if not d.low < d.high or (d.log and d.low <= 0):
+                raise ValueError(f"bad range for {d.name}: {d.low}..{d.high}")
+
+
 @dataclass(frozen=True)
-class EMACrossoverSpace:
+class EMACrossoverSpace(_Space):
     """Slow period on a log scale, and the fast period as a fraction of it,
     so every trial satisfies fast < slow without rejecting any."""
 
@@ -35,7 +84,7 @@ class EMACrossoverSpace:
     fast_ratio_max: float = 0.8
     bias_corrected: bool = False
     long_only: bool = False
-    name: str = "ema_crossover"
+    name: ClassVar[str] = "ema_crossover"
 
     def __post_init__(self):
         if not 2 < self.slow_min < self.slow_max:
@@ -43,13 +92,9 @@ class EMACrossoverSpace:
         if not 0 < self.fast_ratio_min < self.fast_ratio_max < 1:
             raise ValueError("need 0 < fast_ratio_min < fast_ratio_max < 1")
 
-    def build(self, trial: optuna.Trial) -> EMACrossover:
-        return self.from_params({
-            "slow_period": trial.suggest_float("slow_period", self.slow_min, self.slow_max,
-                                               log=True),
-            "fast_ratio": trial.suggest_float("fast_ratio", self.fast_ratio_min,
-                                              self.fast_ratio_max),
-        })
+    def dimensions(self) -> list[Dim]:
+        return [Dim("slow_period", self.slow_min, self.slow_max, log=True),
+                Dim("fast_ratio", self.fast_ratio_min, self.fast_ratio_max)]
 
     def from_params(self, params: dict[str, Any]) -> EMACrossover:
         slow = float(params["slow_period"])
@@ -61,10 +106,155 @@ class EMACrossoverSpace:
     def max_lookback(self) -> int:
         return math.ceil(self.slow_max)
 
-    def describe(self) -> dict[str, Any]:
-        return {"slow_min": self.slow_min, "slow_max": self.slow_max,
-                "fast_ratio_min": self.fast_ratio_min, "fast_ratio_max": self.fast_ratio_max,
-                "bias_corrected": self.bias_corrected, "long_only": self.long_only}
+
+@dataclass(frozen=True)
+class MACDSpace(_Space):
+    """Slow period (log scale), fast as a fraction of slow, signal period (log)."""
+
+    slow_min: float = 10.0
+    slow_max: float = 200.0
+    fast_ratio_min: float = 0.1
+    fast_ratio_max: float = 0.8
+    signal_min: float = 2.0
+    signal_max: float = 50.0
+    long_only: bool = False
+    name: ClassVar[str] = "macd"
+
+    def __post_init__(self):
+        self._check()
+        if not (0 < self.fast_ratio_min and self.fast_ratio_max < 1):
+            raise ValueError("need 0 < fast_ratio_min < fast_ratio_max < 1")
+
+    def dimensions(self) -> list[Dim]:
+        return [Dim("slow_period", self.slow_min, self.slow_max, log=True),
+                Dim("fast_ratio", self.fast_ratio_min, self.fast_ratio_max),
+                Dim("signal_period", self.signal_min, self.signal_max, log=True)]
+
+    def from_params(self, params: dict[str, Any]) -> MACDCrossover:
+        slow = float(params["slow_period"])
+        return MACDCrossover(max(1.0, float(params["fast_ratio"]) * slow), slow,
+                             float(params["signal_period"]), long_only=self.long_only)
+
+    def max_lookback(self) -> int:
+        return math.ceil(self.slow_max + self.signal_max)
+
+
+@dataclass(frozen=True)
+class RSIReversionSpace(_Space):
+    """RSI period (log scale) and the distance of the entry thresholds from 50."""
+
+    period_min: float = 2.0
+    period_max: float = 50.0
+    band_min: float = 5.0
+    band_max: float = 40.0
+    long_only: bool = False
+    name: ClassVar[str] = "rsi_reversion"
+
+    def __post_init__(self):
+        self._check()
+        if not (0 < self.band_min and self.band_max < 50):
+            raise ValueError("need 0 < band_min < band_max < 50")
+
+    def dimensions(self) -> list[Dim]:
+        return [Dim("period", self.period_min, self.period_max, log=True),
+                Dim("band", self.band_min, self.band_max)]
+
+    def from_params(self, params: dict[str, Any]) -> RSIReversion:
+        return RSIReversion(float(params["period"]), float(params["band"]),
+                            long_only=self.long_only)
+
+    def max_lookback(self) -> int:
+        return math.ceil(self.period_max)
+
+
+@dataclass(frozen=True)
+class BollingerSpace(_Space):
+    """Band window in bars (log scale) and band width in standard deviations."""
+
+    window_min: int = 10
+    window_max: int = 200
+    width_min: float = 1.0
+    width_max: float = 3.0
+    long_only: bool = False
+    name: ClassVar[str] = "bollinger_reversion"
+
+    def __post_init__(self):
+        self._check()
+        if self.window_min < 2:
+            raise ValueError("need window_min >= 2")
+
+    def dimensions(self) -> list[Dim]:
+        return [Dim("window", self.window_min, self.window_max, log=True, integer=True),
+                Dim("width", self.width_min, self.width_max)]
+
+    def from_params(self, params: dict[str, Any]) -> BollingerReversion:
+        return BollingerReversion(int(round(float(params["window"]))), float(params["width"]),
+                                  long_only=self.long_only)
+
+    def max_lookback(self) -> int:
+        return int(self.window_max)
+
+
+@dataclass(frozen=True)
+class DonchianSpace(_Space):
+    """Entry channel in bars (log scale), exit channel as a fraction of it."""
+
+    entry_min: int = 10
+    entry_max: int = 200
+    exit_ratio_min: float = 0.2
+    exit_ratio_max: float = 1.0
+    long_only: bool = False
+    name: ClassVar[str] = "donchian_breakout"
+
+    def __post_init__(self):
+        self._check()
+        if self.entry_min < 2 or not (0 < self.exit_ratio_min and self.exit_ratio_max <= 1):
+            raise ValueError("need entry_min >= 2 and 0 < exit_ratio_min < exit_ratio_max <= 1")
+
+    def dimensions(self) -> list[Dim]:
+        return [Dim("entry", self.entry_min, self.entry_max, log=True, integer=True),
+                Dim("exit_ratio", self.exit_ratio_min, self.exit_ratio_max)]
+
+    def from_params(self, params: dict[str, Any]) -> DonchianBreakout:
+        entry = int(round(float(params["entry"])))
+        exit_ = min(entry, max(2, int(round(float(params["exit_ratio"]) * entry))))
+        return DonchianBreakout(entry, exit_, long_only=self.long_only)
+
+    def max_lookback(self) -> int:
+        return int(self.entry_max)
+
+
+SPACES: dict[str, type] = {cls.name: cls for cls in (
+    EMACrossoverSpace, MACDSpace, RSIReversionSpace, BollingerSpace, DonchianSpace)}
+
+
+def make_space(strategy: str, overrides: dict[str, str] | None = None) -> SearchSpace:
+    """A strategy's search space, with fields overridden from text (CLI or MLflow).
+
+    Unknown fields are an error; booleans accept true/false (any case).
+    """
+    if strategy not in SPACES:
+        raise ValueError(f"unknown strategy {strategy!r}; choose from {', '.join(SPACES)}")
+    cls = SPACES[strategy]
+    fields = {f.name: f for f in dataclasses.fields(cls)}
+    kwargs: dict[str, Any] = {}
+    for key, text in (overrides or {}).items():
+        if key not in fields:
+            raise ValueError(f"{strategy} has no setting {key!r}; it has {', '.join(fields)}")
+        default = fields[key].default
+        if isinstance(default, bool):
+            kwargs[key] = str(text).lower() == "true"
+        elif isinstance(default, int):
+            kwargs[key] = int(float(text))
+        else:
+            kwargs[key] = float(text)
+    return cls(**kwargs)
+
+
+def space_from_logged(strategy: str, params: dict[str, str]) -> SearchSpace:
+    """Rebuild a run's search space from its MLflow ``space_*`` params."""
+    return make_space(strategy, {k[len("space_"):]: v for k, v in params.items()
+                                 if k.startswith("space_")})
 
 
 def count_trades(positions: np.ndarray) -> int:

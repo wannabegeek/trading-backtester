@@ -173,7 +173,7 @@ data/            # local Parquet store (git-ignored)
 4. **Dashboard v1** ✅: Streamlit app (`streamlit run app/main.py`) that replays logged walk-forward runs from MLflow and checks them against the logged metrics; Trades (candles, EMAs, entries/exits, trade log with zoom, timeframe switcher), Performance (OOS equity vs buy-and-hold, drawdown, monthly heatmap) and Metrics (Train / Validate / Reserve, per-fold table) pages.
 5. **Gradient route:** differentiable engine, PyTorch optimiser, comparison against Optuna.
 6. **Robustness** ✅: probabilistic and deflated Sharpe ratios (per fold, over its Optuna trials; across runs on the Compare page), every trial logged to MLflow, parameter landscapes on a regular grid for train and validate with plateau and rank-correlation checks, Robustness and Compare dashboard pages.
-7. **Breadth:** more indicators and strategies, stocks data source, more instruments.
+7. **Breadth** (in progress): ✅ indicators (SMA, Bollinger, RSI, MACD, ATR, Donchian; checked against pandas); ✅ strategies MACD, RSI reversion, Bollinger reversion, Donchian breakout, with search spaces, `--strategy` / `--space` on `backtester.validate`, and replay, landscapes and indicator panels for any strategy in the dashboard; ⏳ FX majors (GBPUSD, USDJPY, AUDUSD, USDCHF, USDCAD, NZDUSD) downloading; stocks data source not yet chosen.
 8. **Reserve:** Reserve report page and the first one-off reserve tests.
 
 ## 13. Open decisions

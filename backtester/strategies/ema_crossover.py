@@ -28,7 +28,7 @@ from backtester.indicators import (
     ema,
     logit_from_period,
 )
-from backtester.strategies.base import Strategy
+from backtester.strategies.base import IndicatorLine, Strategy
 
 
 class EMACrossover(Strategy):
@@ -76,6 +76,14 @@ class EMACrossover(Strategy):
             pos = (s > 0).to(s.dtype) if self.long_only else torch.sign(s)
         live = torch.arange(len(market)) >= self.warmup()
         return pos * live.to(pos.dtype)
+
+    def indicators(self, market: Market) -> dict[str, IndicatorLine]:
+        avg = bias_corrected_ema if self.bias_corrected else ema
+        close = market.close
+        with torch.no_grad():
+            fast = avg(close, self.fast_alpha.to(close.dtype))
+            slow = avg(close, self.slow_alpha.to(close.dtype))
+        return {"fast EMA": IndicatorLine(fast, "fast"), "slow EMA": IndicatorLine(slow, "slow")}
 
     def describe(self) -> dict[str, float | bool | str]:
         return {
