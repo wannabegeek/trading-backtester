@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from dataclasses import fields
 
 import optuna
 
@@ -37,6 +38,8 @@ from backtester.optimise.runner import SearchSettings, WalkForwardResult, walk_f
 from backtester.optimise.search import SPACES, make_space
 from backtester.run import format_table
 from backtester.strategies.base import summarise
+
+BARS_PER_DAY = {"1d": 1, "4h": 6, "1h": 24}
 
 
 def fold_table(wf: WalkForwardResult) -> str:
@@ -70,7 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--start", help="ISO datetime with timezone, e.g. 2012-01-01T00:00:00Z")
     p.add_argument("--end", help="ISO datetime with timezone; default: the reserve cutoff")
     p.add_argument("--train-years", type=float, default=4.0)
-    p.add_argument("--validate-years", type=float, default=1.0)
+    p.add_argument("--validate-years", type=float, default=None,
+                   help="default: 1, or 2 for pattern strategies on 1d")
     p.add_argument("--gap", type=int, help="gap in bars; default: the longest lookback searched")
     p.add_argument("--anchored", action="store_true", help="grow the training window")
     p.add_argument("--method", choices=["optuna", "gradient"], default="optuna",
@@ -81,7 +85,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--steps", type=int, default=60, help="gradient: Adam steps per start")
     p.add_argument("--lr", type=float, default=0.1, help="gradient: Adam learning rate")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--min-trades", type=int, default=10, help="per training window")
+    p.add_argument("--min-trades", type=int, default=None,
+                   help="per training window; default: 10, or 5 for pattern strategies")
     p.add_argument("--random-runs", type=int, default=100)
     p.add_argument("--strategy", default="ema_crossover", choices=sorted(SPACES))
     p.add_argument("--space", type=_setting, action="append", default=[], metavar="KEY=VALUE",
@@ -98,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     overrides = dict(args.space)
     if args.long_only:
         overrides["long_only"] = "true"
+    if "bars_per_day" in {f.name for f in fields(SPACES[args.strategy])}:
+        overrides.setdefault("bars_per_day", str(BARS_PER_DAY[args.timeframe]))
     try:
         space = make_space(args.strategy, overrides)
         search = SearchSettings(args.method, n_trials=args.trials, restarts=args.restarts,
@@ -107,6 +114,11 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, TypeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+
+    min_trades = space.default_min_trades if args.min_trades is None else args.min_trades
+    validate_years = args.validate_years
+    if validate_years is None:
+        validate_years = space.daily_validate_years if args.timeframe == "1d" else 1.0
 
     bars = load_bars(args.instrument, args.timeframe, args.start, args.end)
     if bars.height < 3:
@@ -121,9 +133,9 @@ def main(argv: list[str] | None = None) -> int:
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     try:
         wf = walk_forward(market, space, costs, train_years=args.train_years,
-                          validate_years=args.validate_years, gap_bars=args.gap,
+                          validate_years=validate_years, gap_bars=args.gap,
                           anchored=args.anchored, seed=args.seed, search_settings=search,
-                          min_trades=args.min_trades, random_runs=args.random_runs, log=print)
+                          min_trades=min_trades, random_runs=args.random_runs, log=print)
     except (ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

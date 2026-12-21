@@ -353,3 +353,15 @@ def test_pattern_spaces_defaults():
     assert make_space("big_belt").daily_validate_years == 2.0
     assert make_space("macd").default_min_trades == 10
     assert make_space("macd").daily_validate_years == 1.0
+
+
+@pytest.mark.parametrize("name", ["kangaroo_tail", "big_shadow", "wammie_moolah", "last_kiss",
+                                  "big_belt", "trendy_kangaroo"])
+def test_walk_forward_runs_with_every_pattern(name):
+    from backtester.engine import CostModel
+    from backtester.optimise.runner import walk_forward
+    from backtester.optimise.search import make_space
+    wf = walk_forward(pattern_walk(16000), make_space(name), CostModel(),
+                      train_years=1, validate_years=0.5, n_trials=4, seed=0, min_trades=1,
+                      random_runs=3)
+    assert wf.strategy == name and wf.folds
