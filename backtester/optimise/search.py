@@ -286,6 +286,12 @@ class PatternSpace(_Space):
     target_r: float = 2.0
     max_hold: int = 20
     entry_bars: int = 1
+    scale_exits: bool = False       # search exit_scale: stop and target distances x scale
+    exit_scale_min: float = 0.5
+    exit_scale_max: float = 2.0
+    skip_tight: bool = False        # search min_stop_spreads: skip stops under k spreads
+    min_stop_spreads_min: float = 0.0
+    min_stop_spreads_max: float = 10.0
     default_min_trades: ClassVar[int] = 5
     daily_validate_years: ClassVar[float] = 2.0
 
@@ -311,7 +317,13 @@ class PatternSpace(_Space):
         if self.use_density:
             dims += [Dim("bandwidth", self.bandwidth_min, self.bandwidth_max),
                      Dim("confidence", self.confidence_min, self.confidence_max)]
-        return dims + self._pattern_dims()
+        dims += self._pattern_dims()
+        if self.scale_exits:
+            dims.append(Dim("exit_scale", self.exit_scale_min, self.exit_scale_max, log=True))
+        if self.skip_tight:
+            dims.append(Dim("min_stop_spreads", self.min_stop_spreads_min,
+                            self.min_stop_spreads_max))
+        return dims
 
     def from_params(self, params: dict[str, Any]) -> Strategy:
         common = dict(swing=int(round(float(params["swing"]))),
@@ -324,7 +336,11 @@ class PatternSpace(_Space):
             zone = ZoneParams(**common, confidence=0.0, use_density=False)
         return self._make(zone, params, use_zones=self.use_zones, long_only=self.long_only,
                           buffer=self.buffer, min_rr=self.min_rr, target_r=self.target_r,
-                          max_hold=self.max_hold, entry_bars=self.entry_bars)
+                          max_hold=self.max_hold, entry_bars=self.entry_bars,
+                          exit_scale=(float(params["exit_scale"]) if self.scale_exits
+                                      else 1.0),
+                          min_stop_spreads=(float(params["min_stop_spreads"])
+                                            if self.skip_tight else 0.0))
 
     def max_lookback(self) -> int:
         return (math.ceil(self.zone_days_max * self.bars_per_day) + int(self.swing_max)

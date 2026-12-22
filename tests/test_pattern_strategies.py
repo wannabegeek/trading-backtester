@@ -411,3 +411,87 @@ def test_trendy_space_round_trips_through_logged_params(trend):
     assert logged["space_trend_period_max"] == ("50.0" if trend == "htf_ema" else "200.0")
     again = space_from_logged("trendy_kangaroo", logged)
     assert again == space and again.max_lookback() == space.max_lookback()
+
+
+# ---- scaled exits and tight-stop skipping ---------------------------------------------
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("scale", [0.5, 2.0])
+def test_exit_scale_scales_stop_and_target_keeping_the_ratio(name, walk, scale):
+    base, _ = BUILDERS[name]().setups(walk)
+    got, _ = BUILDERS[name](exit_scale=scale).setups(walk)
+    assert base and [s.bar for s in got] == [s.bar for s in base]
+    for a, b in zip(base, got, strict=True):
+        assert (b.direction, b.entry) == (a.direction, a.entry)
+        assert b.stop - b.entry == pytest.approx(scale * (a.stop - a.entry), rel=1e-12)
+        assert b.target - b.entry == pytest.approx(scale * (a.target - a.entry), rel=1e-12)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_min_stop_spreads_skips_setups_with_tight_stops(name, walk):
+    base, _ = BUILDERS[name]().setups(walk)
+    spread = walk.spread_open.numpy()
+    n = len(spread)
+    ratios = [abs(s.entry - s.stop) / spread[min(s.bar + 1, n - 1)] for s in base]
+    for k in (3.0, float(np.median(ratios))):
+        got, _ = BUILDERS[name](min_stop_spreads=k).setups(walk)
+        want = [s for s in base if abs(s.entry - s.stop) >= k * spread[min(s.bar + 1, n - 1)]]
+        assert [repr(s) for s in got] == [repr(s) for s in want]
+    assert 0 < len(want) < len(base)  # the median cut skips some and keeps some
+    assert BUILDERS[name](min_stop_spreads=1e9).setups(walk)[0] == []
+
+
+def test_skipping_checks_the_scaled_stop(walk):
+    base, _ = BUILDERS["big_shadow"]().setups(walk)
+    spread = walk.spread_open.numpy()
+    k = float(np.median([abs(s.entry - s.stop) / spread[s.bar + 1] for s in base]))
+    plain = BUILDERS["big_shadow"](min_stop_spreads=k).setups(walk)[0]
+    wide = BUILDERS["big_shadow"](min_stop_spreads=k, exit_scale=2.0).setups(walk)[0]
+    assert len(wide) > len(plain)
+
+
+def test_new_exit_settings_validated_and_described():
+    with pytest.raises(ValueError):
+        BUILDERS["big_shadow"](exit_scale=0.0)
+    with pytest.raises(ValueError):
+        BUILDERS["big_shadow"](min_stop_spreads=-1.0)
+    d = BUILDERS["big_shadow"]().describe()
+    assert "exit_scale" not in d and "min_stop_spreads" not in d  # unchanged for old runs
+    d = BUILDERS["big_shadow"](exit_scale=1.5, min_stop_spreads=2.0).describe()
+    assert d["exit_scale"] == 1.5 and d["min_stop_spreads"] == 2.0
+
+
+@pytest.mark.parametrize("name", PATTERN_SPACES)
+def test_exit_switches_add_their_dimensions(name):
+    plain = make_space(name)
+    both = make_space(name, {"scale_exits": "true", "skip_tight": "true"})
+    added = {d.name: d for d in both.dimensions()}
+    assert set(added) - {d.name for d in plain.dimensions()} == {"exit_scale",
+                                                                 "min_stop_spreads"}
+    assert (added["exit_scale"].low, added["exit_scale"].high, added["exit_scale"].log) == (
+        0.5, 2.0, True)
+    assert (added["min_stop_spreads"].low, added["min_stop_spreads"].high) == (0.0, 10.0)
+    p = _params(both) | {"exit_scale": 1.7, "min_stop_spreads": 4.0}
+    s = both.from_params(p)
+    assert (s.exit_scale, s.min_stop_spreads) == (1.7, 4.0)
+    s = plain.from_params(_params(plain))
+    assert (s.exit_scale, s.min_stop_spreads) == (1.0, 0.0)
+
+
+def test_exit_switches_round_trip_and_pool_apart_but_old_runs_pool_with_new_defaults():
+    from backtester.dashboard.compare import _setup, fixed_params
+    from backtester.optimise.search import space_from_logged
+    base = {"strategy": "wammie_moolah", "train_years": "4", "validate_years": "1"}
+    logged = lambda sp: base | {f"space_{k}": str(v)  # noqa: E731
+                                for k, v in sp.describe().items()}
+    default = make_space("wammie_moolah")
+    scaled = make_space("wammie_moolah", {"scale_exits": "true"})
+    assert space_from_logged("wammie_moolah", logged(scaled)) == scaled
+    old = {k: v for k, v in logged(default).items()
+           if not k.startswith(("space_scale_exits", "space_skip_tight", "space_exit_scale",
+                                "space_min_stop_spreads"))}
+    assert fixed_params(old) == fixed_params(logged(default))
+    assert fixed_params(logged(scaled)) != fixed_params(logged(default))
+    assert "scale exits" in _setup(logged(scaled)) and "exit scale 0.5-2" in _setup(
+        logged(scaled))
+    assert "exit scale" not in _setup(logged(default))

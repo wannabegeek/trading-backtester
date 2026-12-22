@@ -50,13 +50,19 @@ class PatternStrategy(Strategy):
 
     def __init__(self, zone: ZoneParams, *, use_zones: bool = True, long_only: bool = False,
                  buffer: float = 0.1, min_rr: float = 1.0, target_r: float = 2.0,
-                 max_hold: int = 20, entry_bars: int = 1):
+                 max_hold: int = 20, entry_bars: int = 1, exit_scale: float = 1.0,
+                 min_stop_spreads: float = 0.0):
         super().__init__()
         if min_rr <= 0 or target_r <= 0 or max_hold < 1 or entry_bars < 1 or buffer < 0:
             raise ValueError("need min_rr, target_r > 0, max_hold, entry_bars >= 1, buffer >= 0")
+        if not exit_scale > 0 or not min_stop_spreads >= 0:
+            raise ValueError("need exit_scale > 0 and min_stop_spreads >= 0")
         self.zone, self.use_zones, self.long_only = zone, bool(use_zones), bool(long_only)
         self.buffer, self.min_rr, self.target_r = float(buffer), float(min_rr), float(target_r)
         self.max_hold, self.entry_bars = int(max_hold), int(entry_bars)
+        # both exits move away from (or towards) the entry by this factor, keeping the
+        # reward:risk ratio; setups whose (scaled) stop is under this many spreads are skipped
+        self.exit_scale, self.min_stop_spreads = float(exit_scale), float(min_stop_spreads)
         # (market, setups, finder, simulation) for the last market seen, matched by identity
         self._cache: tuple[Market, list[Setup], ZoneFinder, SimResult] | None = None
 
@@ -91,6 +97,7 @@ class PatternStrategy(Strategy):
         o, h, lo, c, a = self._arrays(market)
         finder = ZoneFinder(h, lo, c, a, self.zone)
         w = self.warmup()
+        spread = market.spread_open.numpy()  # the order fills from the next bar's open
         setups = []
         for cd in self.candidates(o, h, lo, c, a, finder, market):
             if cd.bar < w:
@@ -100,7 +107,14 @@ class PatternStrategy(Strategy):
             risk = abs(cd.entry - cd.stop)
             z = finder.next_beyond(cd.bar, cd.entry, cd.direction, self.min_rr * risk)
             target = z.level if z is not None else cd.entry + cd.direction * self.target_r * risk
-            setups.append(Setup(cd.bar, cd.direction, cd.entry, cd.stop, target))
+            stop = cd.stop
+            if self.exit_scale != 1.0:
+                stop = cd.entry + self.exit_scale * (cd.stop - cd.entry)
+                target = cd.entry + self.exit_scale * (target - cd.entry)
+            if (self.min_stop_spreads > 0 and abs(cd.entry - stop)
+                    < self.min_stop_spreads * spread[min(cd.bar + 1, len(spread) - 1)]):
+                continue
+            setups.append(Setup(cd.bar, cd.direction, cd.entry, stop, target))
         sim = simulate(o, h, lo, setups, max_hold=self.max_hold, entry_bars=self.entry_bars,
                        long_only=self.long_only,
                        half_spread=market.spread_open.numpy() / 2)
@@ -155,6 +169,11 @@ class PatternStrategy(Strategy):
                   "use_zones": self.use_zones, "long_only": self.long_only,
                   "buffer": self.buffer, "min_rr": self.min_rr, "target_r": self.target_r,
                   "max_hold": self.max_hold, "entry_bars": self.entry_bars}
+        # only when used, so runs logged before these existed describe themselves the same
+        if self.exit_scale != 1.0:
+            params["exit_scale"] = self.exit_scale
+        if self.min_stop_spreads != 0.0:
+            params["min_stop_spreads"] = self.min_stop_spreads
         return {k: _round(v) for k, v in params.items()}
 
 

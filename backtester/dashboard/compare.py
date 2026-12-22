@@ -98,6 +98,11 @@ def _setup(p: dict[str, str]) -> str:
     return ", ".join(bits)
 
 
+# Settings added after runs were logged, with the value older runs implicitly had: left
+# out of the key at that value, so old runs pool with new runs that leave them alone.
+ADDED_LATER = {"scale_exits": "false", "skip_tight": "false"}
+
+
 def fixed_params(p: dict[str, str]) -> str:
     """Every non-range space setting except ``bars_per_day``, exactly as logged (numbers
     and booleans normalised), so any difference between two runs shows here."""
@@ -106,6 +111,8 @@ def fixed_params(p: dict[str, str]) -> str:
     out = []
     for key in sorted(space):
         if key == "bars_per_day" or (key.endswith(("_min", "_max")) and key[:-4] in ranges):
+            continue
+        if ADDED_LATER.get(key) == space[key].lower():
             continue
         value = space[key]
         if value.lower() in ("true", "false"):
