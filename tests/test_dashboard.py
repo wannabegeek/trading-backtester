@@ -77,6 +77,12 @@ def test_list_runs_finds_the_parent_run_only(env):
     assert "EURUSD 4h" in r.label
 
 
+def test_list_runs_pages_past_the_fold_child_runs(env, monkeypatch):
+    from backtester.tracking import runs as runs_mod
+    monkeypatch.setattr(runs_mod, "PAGE_SIZE", 2)  # fewer than the fold runs logged
+    assert [r.run_id for r in list_runs(env["settings"])] == [env["run_id"]]
+
+
 def test_replay_reproduces_the_logged_run(env):
     wf = env["wf"]
     rep = replay_run(list_runs(env["settings"])[0], env["settings"])
