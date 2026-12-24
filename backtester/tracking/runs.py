@@ -53,6 +53,9 @@ def _client(settings: Settings) -> mlflow.MlflowClient:
     return mlflow.MlflowClient(tracking_uri=tracking_uri(settings))
 
 
+PAGE_SIZE = 1000
+
+
 def list_runs(settings: Settings, experiment: str = "walk_forward") -> list[RunInfo]:
     """Walk-forward (parent) runs, newest first. Empty if nothing is logged yet."""
     if not (tracking_dir(settings) / "mlflow.db").exists():
@@ -61,8 +64,16 @@ def list_runs(settings: Settings, experiment: str = "walk_forward") -> list[RunI
     exp = client.get_experiment_by_name(experiment)
     if exp is None:
         return []
-    runs = client.search_runs([exp.experiment_id], order_by=["attributes.start_time DESC"],
-                              max_results=1000)
+    # Page through everything: fold child runs share the experiment, so one capped page
+    # would silently drop the older parent runs.
+    runs, token = [], None
+    while True:
+        page = client.search_runs([exp.experiment_id], order_by=["attributes.start_time DESC"],
+                                  max_results=PAGE_SIZE, page_token=token)
+        runs += page
+        token = page.token
+        if not token:
+            break
     return [
         RunInfo(r.info.run_id, r.info.experiment_id, r.info.start_time, dict(r.data.params),
                 dict(r.data.metrics), dict(r.data.tags), tracking_uri(settings))

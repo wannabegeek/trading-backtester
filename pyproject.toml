@@ -34,6 +34,8 @@ include = ["backtester*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["timing: wall-clock assertions; run with -m timing"]
+addopts = "-m \"not timing\""
 
 [tool.ruff]
 line-length = 100

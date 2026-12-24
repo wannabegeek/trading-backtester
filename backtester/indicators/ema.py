@@ -105,3 +105,19 @@ def bias_corrected_ema(x: torch.Tensor, alpha: Number, block: int = 256) -> torc
     m = _filter(x, a, torch.zeros((), dtype=x.dtype, device=x.device), block)
     t = torch.arange(1, x.shape[0] + 1, device=x.device, dtype=x.dtype)
     return m / (1 - (1 - a) ** t)
+
+
+def zlema(x: torch.Tensor, period: float) -> torch.Tensor:
+    """Zero-lag EMA: an EMA of 2x - x_lagged, with lag L = round((period - 1) / 2).
+
+    x_lagged[t] = x[max(t - L, 0)], so the first values reuse x[0].
+    """
+    if x.ndim != 1 or x.numel() == 0:
+        raise ValueError("x must be a non-empty 1-D tensor")
+    n = x.shape[0]
+    lag = min(int(round((period - 1) / 2)), n - 1)
+    if lag > 0:
+        lagged = torch.cat([x[:1].expand(lag), x[:n - lag]])
+    else:
+        lagged = x
+    return ema(2 * x - lagged, period_to_alpha(period))

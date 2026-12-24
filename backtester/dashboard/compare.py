@@ -9,6 +9,7 @@ number of runs logged so far.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import Any
 
@@ -17,6 +18,7 @@ import polars as pl
 
 from backtester.dashboard.replay import RunInfo, load_artifact_csv
 from backtester.metrics.deflated import expected_max_sharpe, probabilistic_sharpe, return_moments
+from backtester.optimise.search import SPACES, space_from_logged
 
 
 def oos_stats(run: RunInfo) -> dict[str, float] | None:
@@ -33,21 +35,95 @@ def oos_stats(run: RunInfo) -> dict[str, float] | None:
     return {**m, "periods_per_year": (oos.height - 1) / years if years > 0 else float("nan")}
 
 
+def _ranges(space: dict[str, str]) -> set[str]:
+    """Names with a ``_min`` / ``_max`` pair among a run's space params."""
+    return {k[:-4] for k in space if k.endswith("_min") and f"{k[:-4]}_max" in space}
+
+
+def _searched(strategy: str | None, params: dict[str, str]) -> set[str] | None:
+    """The dimensions the run's space searched (None: the space can't be rebuilt)."""
+    try:
+        return {d.name for d in space_from_logged(str(strategy), params).dimensions()}
+    except Exception:  # an unknown strategy, or params no longer valid
+        return None
+
+
+def _differs(value: str, default: Any) -> bool:
+    if isinstance(default, bool):
+        return (value.lower() == "true") != default
+    if isinstance(default, str):
+        return value != default
+    try:
+        return float(value) != float(default)
+    except (TypeError, ValueError):
+        return True
+
+
+def _show(key: str, value: str) -> str:
+    if value.lower() in ("true", "false"):
+        on = value.lower() == "true"
+        return key.replace("_", " ") if on else "no " + key.removeprefix("use_").replace("_", " ")
+    try:
+        return f"{key.replace('_', ' ')} {float(value):g}"
+    except ValueError:
+        return f"{key.replace('_', ' ')} {value}"
+
+
 def _setup(p: dict[str, str]) -> str:
-    """The run's set-up in a line: windows, sides, and the search ranges."""
+    """The run's set-up in a line: windows, sides, the searched ranges, and every other
+    space setting that differs from the space's default."""
     bits = [f"{float(p.get('train_years', 'nan')):g}y train / "
             f"{float(p.get('validate_years', 'nan')):g}y validate"]
     if p.get("anchored") == "True":
         bits.append("anchored")
     bits.append("long only" if p.get("space_long_only") == "True" else "long/short")
     space = {k[len("space_"):]: v for k, v in p.items() if k.startswith("space_")}
+    ranges = _ranges(space)
+    cls = SPACES.get(p.get("strategy", ""))
+    defaults = {f.name: f.default for f in dataclasses.fields(cls)} if cls else None
+    searched = _searched(p.get("strategy"), p) if cls else None
     for key, value in space.items():
-        if key.endswith("_min") and f"{key[:-4]}_max" in space:
-            bits.append(f"{key[:-4].replace('_', ' ')} {float(value):g}-"
-                        f"{float(space[key[:-4] + '_max']):g}")
-        elif value == "True" and key != "long_only":
-            bits.append(key.replace("_", " "))
+        if key.endswith("_min") and key[:-4] in ranges:
+            if searched is None or key[:-4] in searched:
+                bits.append(f"{key[:-4].replace('_', ' ')} {float(value):g}-"
+                            f"{float(space[key[:-4] + '_max']):g}")
+        elif (key.endswith("_max") and key[:-4] in ranges) or key in ("long_only",
+                                                                       "bars_per_day"):
+            continue
+        elif defaults is None:  # unknown strategy: name the switches that are on
+            if value == "True":
+                bits.append(key.replace("_", " "))
+        elif key not in defaults or _differs(value, defaults[key]):
+            bits.append(_show(key, value))
     return ", ".join(bits)
+
+
+# Settings added after runs were logged, with the value older runs implicitly had: left
+# out of the key at that value, so old runs pool with new runs that leave them alone.
+ADDED_LATER = {"scale_exits": "false", "skip_tight": "false"}
+
+
+def fixed_params(p: dict[str, str]) -> str:
+    """Every non-range space setting except ``bars_per_day``, exactly as logged (numbers
+    and booleans normalised), so any difference between two runs shows here."""
+    space = {k[len("space_"):]: v for k, v in p.items() if k.startswith("space_")}
+    ranges = _ranges(space)
+    out = []
+    for key in sorted(space):
+        if key == "bars_per_day" or (key.endswith(("_min", "_max")) and key[:-4] in ranges):
+            continue
+        if ADDED_LATER.get(key) == space[key].lower():
+            continue
+        value = space[key]
+        if value.lower() in ("true", "false"):
+            value = value.lower()
+        else:
+            try:
+                value = repr(float(value))
+            except ValueError:
+                pass
+        out.append(f"{key}={value}")
+    return "; ".join(out)
 
 
 def compare_table(runs: list[RunInfo], stats: dict[str, dict[str, float] | None]) -> pl.DataFrame:

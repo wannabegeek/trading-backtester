@@ -26,7 +26,10 @@ def backtest_window(strategy: Strategy, market: Market, start: int, end: int,
     hi = min(len(market), end + 2)
     if soft:
         pos = strategy.positions(market.window(lo, hi), soft=True)
+        fills = None
     else:
         with torch.no_grad():
-            pos = strategy.positions(market.window(lo, hi), soft=False)
-    return run_backtest(market.window(start, hi), pos[start - lo:], costs)
+            pos, fills = strategy.execution(market.window(lo, hi))
+    if fills is not None:
+        fills = fills.window(start - lo, hi - lo)
+    return run_backtest(market.window(start, hi), pos[start - lo:], costs, fills)

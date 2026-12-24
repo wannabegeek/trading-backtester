@@ -125,10 +125,12 @@ def price_chart(bars: pl.DataFrame, lines: dict[str, IndicatorLine], trades: pl.
     return fig
 
 
-def equity_chart(strategy: BacktestResult, baseline: BacktestResult,
+def equity_chart(strategy: BacktestResult, baseline: BacktestResult | None,
                  title: str = "Equity, out of sample", name: str = "Walk-forward") -> go.Figure:
     fig = go.Figure()
     for label, r, color in ((name, strategy, BLUE), ("Buy and hold", baseline, ORANGE)):
+        if r is None:
+            continue
         d = r.detach()
         fig.add_trace(go.Scatter(x=_naive(d.entry_times), y=np.cumprod(1 + d.net.numpy()),
                                  name=label, mode="lines", line=dict(color=color, width=2),

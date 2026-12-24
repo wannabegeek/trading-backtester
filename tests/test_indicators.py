@@ -88,3 +88,13 @@ def test_period_one_has_a_finite_logit():
     logit = logit_from_period(1.0)
     assert torch.isfinite(logit)
     assert float(alpha_from_logit(logit)) == pytest.approx(1.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("period", [9, 20])
+def test_zlema_matches_pandas(prices, period):
+    from backtester.indicators import zlema
+    lag = round((period - 1) / 2)
+    s = pd.Series(prices.numpy())
+    lagged = s.shift(lag).fillna(s.iloc[0])
+    expected = (2 * s - lagged).ewm(span=period, adjust=False).mean().to_numpy()
+    np.testing.assert_allclose(zlema(prices, period).numpy(), expected, rtol=1e-10)
