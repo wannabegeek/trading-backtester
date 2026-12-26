@@ -455,27 +455,33 @@ def test_new_exit_settings_validated_and_described():
         BUILDERS["big_shadow"](exit_scale=0.0)
     with pytest.raises(ValueError):
         BUILDERS["big_shadow"](min_stop_spreads=-1.0)
+    for bad in (-0.1, 1.0):
+        with pytest.raises(ValueError):
+            BUILDERS["big_shadow"](breakeven_at=bad)
     d = BUILDERS["big_shadow"]().describe()
-    assert "exit_scale" not in d and "min_stop_spreads" not in d  # unchanged for old runs
-    d = BUILDERS["big_shadow"](exit_scale=1.5, min_stop_spreads=2.0).describe()
-    assert d["exit_scale"] == 1.5 and d["min_stop_spreads"] == 2.0
+    assert not {"exit_scale", "min_stop_spreads", "breakeven_at"} & set(d)  # as old runs
+    d = BUILDERS["big_shadow"](exit_scale=1.5, min_stop_spreads=2.0,
+                               breakeven_at=0.6).describe()
+    assert (d["exit_scale"], d["min_stop_spreads"], d["breakeven_at"]) == (1.5, 2.0, 0.6)
 
 
 @pytest.mark.parametrize("name", PATTERN_SPACES)
 def test_exit_switches_add_their_dimensions(name):
     plain = make_space(name)
-    both = make_space(name, {"scale_exits": "true", "skip_tight": "true"})
+    both = make_space(name, {"scale_exits": "true", "skip_tight": "true",
+                             "breakeven": "true"})
     added = {d.name: d for d in both.dimensions()}
-    assert set(added) - {d.name for d in plain.dimensions()} == {"exit_scale",
-                                                                 "min_stop_spreads"}
+    assert set(added) - {d.name for d in plain.dimensions()} == {
+        "exit_scale", "min_stop_spreads", "breakeven_at"}
+    assert (added["breakeven_at"].low, added["breakeven_at"].high) == (0.3, 0.9)
     assert (added["exit_scale"].low, added["exit_scale"].high, added["exit_scale"].log) == (
         0.5, 2.0, True)
     assert (added["min_stop_spreads"].low, added["min_stop_spreads"].high) == (0.0, 10.0)
-    p = _params(both) | {"exit_scale": 1.7, "min_stop_spreads": 4.0}
+    p = _params(both) | {"exit_scale": 1.7, "min_stop_spreads": 4.0, "breakeven_at": 0.6}
     s = both.from_params(p)
-    assert (s.exit_scale, s.min_stop_spreads) == (1.7, 4.0)
+    assert (s.exit_scale, s.min_stop_spreads, s.breakeven_at) == (1.7, 4.0, 0.6)
     s = plain.from_params(_params(plain))
-    assert (s.exit_scale, s.min_stop_spreads) == (1.0, 0.0)
+    assert (s.exit_scale, s.min_stop_spreads, s.breakeven_at) == (1.0, 0.0, 0.0)
 
 
 def test_exit_switches_round_trip_and_pool_apart_but_old_runs_pool_with_new_defaults():
@@ -489,9 +495,21 @@ def test_exit_switches_round_trip_and_pool_apart_but_old_runs_pool_with_new_defa
     assert space_from_logged("wammie_moolah", logged(scaled)) == scaled
     old = {k: v for k, v in logged(default).items()
            if not k.startswith(("space_scale_exits", "space_skip_tight", "space_exit_scale",
-                                "space_min_stop_spreads"))}
+                                "space_min_stop_spreads", "space_breakeven"))}
     assert fixed_params(old) == fixed_params(logged(default))
     assert fixed_params(logged(scaled)) != fixed_params(logged(default))
+    be = make_space("wammie_moolah", {"breakeven": "true"})
+    assert space_from_logged("wammie_moolah", logged(be)) == be
+    assert fixed_params(logged(be)) != fixed_params(logged(default))
+    assert "breakeven at 0.3-0.9" in _setup(logged(be))
     assert "scale exits" in _setup(logged(scaled)) and "exit scale 0.5-2" in _setup(
         logged(scaled))
     assert "exit scale" not in _setup(logged(default))
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_breakeven_reaches_the_simulator(name, walk):
+    plain = BUILDERS[name]().simulation(walk).trades
+    be = BUILDERS[name](breakeven_at=0.3).simulation(walk).trades
+    assert plain and "breakeven" not in {t.reason for t in plain}
+    assert "breakeven" in {t.reason for t in be}

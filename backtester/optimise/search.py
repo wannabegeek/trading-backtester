@@ -292,6 +292,9 @@ class PatternSpace(_Space):
     skip_tight: bool = False        # search min_stop_spreads: skip stops under k spreads
     min_stop_spreads_min: float = 0.0
     min_stop_spreads_max: float = 10.0
+    breakeven: bool = False         # search breakeven_at: stop to the fill once this far
+    breakeven_at_min: float = 0.3   # (fraction of the way to the target)
+    breakeven_at_max: float = 0.9
     default_min_trades: ClassVar[int] = 5
     daily_validate_years: ClassVar[float] = 2.0
 
@@ -323,6 +326,8 @@ class PatternSpace(_Space):
         if self.skip_tight:
             dims.append(Dim("min_stop_spreads", self.min_stop_spreads_min,
                             self.min_stop_spreads_max))
+        if self.breakeven:
+            dims.append(Dim("breakeven_at", self.breakeven_at_min, self.breakeven_at_max))
         return dims
 
     def from_params(self, params: dict[str, Any]) -> Strategy:
@@ -340,7 +345,9 @@ class PatternSpace(_Space):
                           exit_scale=(float(params["exit_scale"]) if self.scale_exits
                                       else 1.0),
                           min_stop_spreads=(float(params["min_stop_spreads"])
-                                            if self.skip_tight else 0.0))
+                                            if self.skip_tight else 0.0),
+                          breakeven_at=(float(params["breakeven_at"]) if self.breakeven
+                                        else 0.0))
 
     def max_lookback(self) -> int:
         return (math.ceil(self.zone_days_max * self.bars_per_day) + int(self.swing_max)

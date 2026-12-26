@@ -100,7 +100,7 @@ def _setup(p: dict[str, str]) -> str:
 
 # Settings added after runs were logged, with the value older runs implicitly had: left
 # out of the key at that value, so old runs pool with new runs that leave them alone.
-ADDED_LATER = {"scale_exits": "false", "skip_tight": "false"}
+ADDED_LATER = {"scale_exits": "false", "skip_tight": "false", "breakeven": "false"}
 
 
 def fixed_params(p: dict[str, str]) -> str:

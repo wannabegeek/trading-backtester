@@ -350,3 +350,78 @@ def test_target_exit_through_engine_nets_the_level_return_once():
     # without the conversion the spread is paid on top: about 2 * hs / entry worse
     r0 = simulate(o, h, lo, [s])
     assert net(r0) < want - 1.5 * hs / entry
+
+
+# ---- break-even stop -------------------------------------------------------------
+
+def _went_halfway_then_back(back_to=8.5):
+    """Long 11 -> 15: bar 2 fills at 11, bar 3 reaches 13.5 (62% of the way), bar 5
+    falls to ``back_to``."""
+    rows = flat(12, 11.0)
+    rows[2] = (10.9, 11.2, 10.9)
+    rows[3] = (11.1, 13.5, 11.1)
+    rows[4] = (13.0, 13.2, 12.0)
+    rows[5] = (12.0, 12.0, back_to)
+    return rows
+
+
+def test_breakeven_stop_exits_at_entry_after_the_trigger():
+    rows = _went_halfway_then_back()
+    plain = simulate(*bars(rows), [long_setup()]).trades[0]
+    assert (plain.reason, plain.exit) == ("stop", 9.0)
+    t = simulate(*bars(rows), [long_setup()], breakeven_at=0.5).trades[0]
+    assert (t.reason, t.exit, t.exit_bar) == ("breakeven", 11.0, 5)
+    assert t.stop == 9.0  # the setup's own stop is still reported
+
+
+def test_breakeven_not_triggered_below_its_level():
+    rows = _went_halfway_then_back()
+    t = simulate(*bars(rows), [long_setup()], breakeven_at=0.7).trades[0]  # 13.8 needed
+    assert (t.reason, t.exit) == ("stop", 9.0)
+
+
+def test_breakeven_moves_the_stop_only_from_the_next_bar():
+    rows = flat(12, 11.0)
+    rows[2] = (10.9, 11.2, 10.9)
+    rows[3] = (11.1, 13.5, 10.5)  # reaches the trigger and dips under the entry in one bar
+    rows[5] = (10.0, 10.0, 8.5)
+    t = simulate(*bars(rows), [long_setup()], breakeven_at=0.5).trades[0]
+    assert (t.reason, t.exit_bar) == ("breakeven", 4)  # bar 4 opens at 11 = the new stop
+
+
+def test_breakeven_gap_through_the_moved_stop_exits_at_the_open():
+    rows = _went_halfway_then_back()
+    rows[4] = (10.5, 10.6, 10.4)
+    t = simulate(*bars(rows), [long_setup()], breakeven_at=0.5).trades[0]
+    assert (t.reason, t.exit, t.exit_bar) == ("breakeven", 10.5, 4)
+
+
+def test_breakeven_uses_the_actual_fill_and_mirrors_for_shorts():
+    rows = flat(12, 11.0)
+    rows[2] = (11.4, 11.6, 11.2)    # gaps over the 11 entry: filled at 11.4
+    rows[3] = (11.5, 13.3, 11.5)    # 13.2 = 11.4 + 0.5 * (15 - 11.4)
+    rows[4] = (12.0, 12.0, 11.0)
+    t = simulate(*bars(rows), [long_setup()], breakeven_at=0.5).trades[0]
+    assert (t.reason, t.exit) == ("breakeven", 11.4)
+    short = [(2 * 11.0 - o, 2 * 11.0 - lo, 2 * 11.0 - h) for o, h, lo in rows]
+    s = Setup(bar=1, direction=-1, entry=11.0, stop=13.0, target=7.0)
+    ts = simulate(*bars(short), [s], breakeven_at=0.5).trades[0]
+    assert (ts.reason, ts.exit) == ("breakeven", 10.6)
+
+
+def test_breakeven_with_spread_triggers_on_the_bid_and_exits_at_the_ask_fill():
+    rows = _went_halfway_then_back()
+    hs = np.full(len(rows), 0.05)
+    t = simulate(*bars(rows), [long_setup()], breakeven_at=0.5, half_spread=hs).trades[0]
+    # bought at the 11 ask; the bid reached 13.45 >= 13, then fell back to 11: sold at
+    # 11 on the bid, recorded as the mid-equivalent like every fill
+    assert t.reason == "breakeven" and abs(t.exit - 11.05) < 1e-12
+    r = simulate(*bars(rows), [long_setup()], breakeven_at=0.5, half_spread=hs)
+    assert r.fills.entry[2] == 11.0 - 0.05 and r.fills.exit[5] == 11.0 + 0.05
+
+
+def test_breakeven_zero_changes_nothing():
+    rows = _went_halfway_then_back()
+    a = simulate(*bars(rows), [long_setup()])
+    b = simulate(*bars(rows), [long_setup()], breakeven_at=0.0)
+    assert a.trades == b.trades and (a.positions == b.positions).all()

@@ -51,18 +51,22 @@ class PatternStrategy(Strategy):
     def __init__(self, zone: ZoneParams, *, use_zones: bool = True, long_only: bool = False,
                  buffer: float = 0.1, min_rr: float = 1.0, target_r: float = 2.0,
                  max_hold: int = 20, entry_bars: int = 1, exit_scale: float = 1.0,
-                 min_stop_spreads: float = 0.0):
+                 min_stop_spreads: float = 0.0, breakeven_at: float = 0.0):
         super().__init__()
         if min_rr <= 0 or target_r <= 0 or max_hold < 1 or entry_bars < 1 or buffer < 0:
             raise ValueError("need min_rr, target_r > 0, max_hold, entry_bars >= 1, buffer >= 0")
         if not exit_scale > 0 or not min_stop_spreads >= 0:
             raise ValueError("need exit_scale > 0 and min_stop_spreads >= 0")
+        if not 0.0 <= breakeven_at < 1.0:
+            raise ValueError("need 0 <= breakeven_at < 1")
         self.zone, self.use_zones, self.long_only = zone, bool(use_zones), bool(long_only)
         self.buffer, self.min_rr, self.target_r = float(buffer), float(min_rr), float(target_r)
         self.max_hold, self.entry_bars = int(max_hold), int(entry_bars)
         # both exits move away from (or towards) the entry by this factor, keeping the
         # reward:risk ratio; setups whose (scaled) stop is under this many spreads are skipped
         self.exit_scale, self.min_stop_spreads = float(exit_scale), float(min_stop_spreads)
+        # once price gets this fraction of the way to the target, the stop moves to the fill
+        self.breakeven_at = float(breakeven_at)
         # (market, setups, finder, simulation) for the last market seen, matched by identity
         self._cache: tuple[Market, list[Setup], ZoneFinder, SimResult] | None = None
 
@@ -116,7 +120,7 @@ class PatternStrategy(Strategy):
                 continue
             setups.append(Setup(cd.bar, cd.direction, cd.entry, stop, target))
         sim = simulate(o, h, lo, setups, max_hold=self.max_hold, entry_bars=self.entry_bars,
-                       long_only=self.long_only,
+                       long_only=self.long_only, breakeven_at=self.breakeven_at,
                        half_spread=market.spread_open.numpy() / 2)
         self._cache = (market, setups, finder, sim)
         return self._cache
@@ -174,6 +178,8 @@ class PatternStrategy(Strategy):
             params["exit_scale"] = self.exit_scale
         if self.min_stop_spreads != 0.0:
             params["min_stop_spreads"] = self.min_stop_spreads
+        if self.breakeven_at != 0.0:
+            params["breakeven_at"] = self.breakeven_at
         return {k: _round(v) for k, v in params.items()}
 
 
