@@ -201,6 +201,18 @@ data/            # local Parquet store (git-ignored)
      - *Big Shadow 4h with scaled exits* looked like a lead (174 trades, deflated score 0.31; 0.44 against 0.22 plain on the four pairs not used to find it) but **failed the stability check and is dropped**. Re-run on all seven pairs with 20 new search seeds and nothing else changed, the median pooled Sharpe is −0.15 (range −0.81 to 0.47) against −0.18 plain, and scaled beats plain on 10 of 20 seeds. The pass mark, set beforehand, was a median of at least 0.5 and 15 of 20. No new seed reached the original 0.84. No reserve test.
      - *Lesson:* the table above uses one search seed per run. For Big Shadow 4h the seed alone moves the pooled Sharpe by 0.4 or more either way, so differences of that size between columns mean nothing. From now on, repeat any promising result over about 20 widely spaced seeds (folds use seed + fold number) and judge it by the median, before calling it a lead.
 
+10. **Time-of-day effects** ✅ (built and studied 2026-12-26): three fixed rules from two papers, nothing tuned, judged once on the pooled majors, 2010 to Jun 2025, against a pass mark set beforehand (`python -m backtester.sessions_study`). **Result: all three fail after costs; no reserve candidate.** Spec: `docs/superpowers/specs/2026-12-26-time-of-day-design.md`.
+
+    | Rule | Pooled Sharpe before costs | After costs | Pairs profitable after costs |
+    |---|---|---|---|
+    | Home hours | 0.22 | −1.08 | 2/6 |
+    | Tokyo fix | 1.32 | −1.98 | 0/7 |
+    | European fixes | 0.73 | −0.79 | 2/7 |
+
+    - Both fix effects show up before costs, but costs of 4% to 15% a year per pair are larger. The fixes paper's data overlaps ours to 2019, so this is weak confirmation of the effect.
+    - EURUSD, the cheapest pair, is the one that stands out after costs: Sharpe 0.71 on the European fixes and 0.59 on home hours, which are largely the same trade. It is the best of 20 pair and rule results, and scores about 0.81 against a needed 0.95 once that is allowed for. An observation, not a lead: it was picked after seeing the results.
+    - The comparison with shifted hours and the relative-volume check were not run, because no rule passed the other lines.
+
 ## 13. Open decisions
 
 - Which instruments to start with (FX pairs, stocks, or both)?
