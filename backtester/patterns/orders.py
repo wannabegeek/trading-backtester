@@ -16,6 +16,11 @@ the target exits at the target, and a bar containing both stop and target is a
 stop. After ``max_hold`` bars the trade exits at the next bar's open, unless that
 open gaps through the stop (a stop at the open) or the target (a target exit).
 
+With ``breakeven_at`` = f > 0, once a bar's high (bid, for a long) reaches f of the way
+from the fill to the target, the stop moves to the fill price from the next bar on (the
+order of the high and the low inside that bar is unknown). A trade then stopped at the
+moved stop has reason "breakeven".
+
 The result follows the engine convention: ``positions[b-1]`` is the position
 held during bar b, and ``fills.entry[b]`` / ``fills.exit[b]`` are the intrabar
 entry / exit prices of the position held during bar b (NaN: the open).
@@ -49,9 +54,9 @@ class TradeInfo:
     direction: int
     entry: float
     exit: float         # nan while open at the end
-    stop: float
+    stop: float         # the setup's stop, before any break-even move
     target: float
-    reason: str         # "stop" | "target" | "time" | "open"
+    reason: str        # "stop" | "breakeven" | "target" | "time" | "open"
 
 
 @dataclass
@@ -71,7 +76,10 @@ def _valid(s: Setup) -> bool:
 
 def simulate(open: np.ndarray, high: np.ndarray, low: np.ndarray, setups: list[Setup],
              *, max_hold: int = 20, entry_bars: int = 1,
-             long_only: bool = False, half_spread: np.ndarray | None = None) -> SimResult:
+             long_only: bool = False, half_spread: np.ndarray | None = None,
+             breakeven_at: float = 0.0) -> SimResult:
+    if not 0.0 <= breakeven_at < 1.0:
+        raise ValueError("breakeven_at must be in [0, 1)")
     T = len(open)
     hs = np.zeros(T) if half_spread is None else np.asarray(half_spread, dtype=float)
     pos = np.zeros(T)
@@ -101,18 +109,27 @@ def simulate(open: np.ndarray, high: np.ndarray, low: np.ndarray, setups: list[S
         fill = Op[eb] if Op[eb] + hs[eb] >= entry else entry - hs[eb]
 
         exit_bar, exit_px, reason, intrabar = -1, math.nan, "open", False
+        # break-even: the price actually paid (the ask), and the bid level that moves the
+        # stop there; ``stop_kind`` names a stop exit
+        paid = fill + hs[eb]
+        trigger = paid + breakeven_at * (target - paid) if breakeven_at > 0 else math.inf
+        stop_kind = "stop"
+
         if L[eb] - hs[eb] <= stop:
             exit_bar, exit_px, reason, intrabar = eb, stop + hs[eb], "stop", True
         else:
             for b in range(eb + 1, T):
+                # bar b-1 reached the trigger: the stop moves to the fill from bar b on
+                if stop_kind == "stop" and H[b - 1] - hs[b - 1] >= trigger and paid > stop:
+                    stop, stop_kind = paid, "breakeven"
                 if Op[b] - hs[b] <= stop:
-                    exit_bar, exit_px, reason = b, Op[b], "stop"
+                    exit_bar, exit_px, reason = b, Op[b], stop_kind
                 elif Op[b] - hs[b] >= target:
                     exit_bar, exit_px, reason, intrabar = b, target + hs[b], "target", True
                 elif b - eb >= max_hold:
                     exit_bar, exit_px, reason = b, Op[b], "time"
                 elif L[b] - hs[b] <= stop:
-                    exit_bar, exit_px, reason, intrabar = b, stop + hs[b], "stop", True
+                    exit_bar, exit_px, reason, intrabar = b, stop + hs[b], stop_kind, True
                 elif H[b] - hs[b] >= target:
                     exit_bar, exit_px, reason, intrabar = b, target + hs[b], "target", True
                 else:
