@@ -226,6 +226,26 @@ data/            # local Parquet store (git-ignored)
     - All three did worse in the second half, from October 2012. Carry has been about flat since 2011 (0.09% a year).
     - A separate script reproduced carry's total net return to eight decimal places.
 
+12. **Volume at support and resistance zones** ✅ (built and studied 2026-12-27; Tom's idea): when price enters a zone, does heavy volume tell real support from people getting out? Hourly bars, seven majors, 2010 to Jun 2025, fixed definitions, judged once against a pass mark set beforehand (`python -m backtester.zone_volume_study`). **Result: all three questions fail.** Spec: `docs/superpowers/specs/2026-12-27-zone-volume-design.md`.
+
+    Average result per trade in ATRs, after costs. "Normal" is adjusted to the same mix of bar sizes. Confidence needed: 98.3%.
+
+    | Question | Heavy entries | Heavy volume | Normal volume | Confidence heavy is better | Pairs better |
+    |---|---|---|---|---|---|
+    | Reversal over 24 bars after a rejection | 1,168 | −0.229 | −0.091 | 15% | 3/7 |
+    | Return to the 50-hour EMA after a rejection | 334 | −0.003 | −0.038 | 61% | 3/7 |
+    | Continuation over 24 bars after a breakdown | 866 | −0.031 | −0.160 | 77% | 4/7 |
+
+    - The EMA trades reached the target about as often on heavy volume (40%) as on normal (39%). They made a little before costs (0.10 and 0.07 ATR), which costs of about 0.1 ATR used up.
+    - Differences change sign from pair to pair and year to year, as noise would. Picking out the good pairs afterwards would be search luck.
+    - *What this can't rule out:* judging by the spread of results, only a difference of about 0.4 to 0.5 ATR would have been found reliably. The spec's guess of a third was slightly optimistic. The volume is also one provider's.
+    - The 2003 to 2009 check was not run, because nothing passed. Those years are still unused.
+    - A separate script gave the same entry counts and the same EMA averages.
+    - *Follow-up (exploration only, a throwaway script on the same 2010 to Jun 2025 data):* could stop and target sizes profit from a bigger move after a zone entry? No.
+        - The average move over the next 24 bars was 2.89 ATR, against 2.83 after ordinary bars of the same pair, hour, size and volume type (+2%). For heavy volume alone it was 2.80 against 2.79. Costs are about 0.1 ATR.
+        - Stops of 1, 1.5, 2 and 3 ATR with targets of 0.5, 1, 2 and 3 times the stop, trading the way the entry bar closed: all 32 combinations lost 0.10 to 0.18 ATR per trade. On heavy volume alone 31 of 32 lost, and the other made 0.006 with a margin of error of about 0.16.
+        - Not covered: trailing stops, and bars that closed inside the zone.
+
 ## 13. Open decisions
 
 - Which instruments to start with (FX pairs, stocks, or both)?
