@@ -213,6 +213,19 @@ data/            # local Parquet store (git-ignored)
     - EURUSD, the cheapest pair, is the one that stands out after costs: Sharpe 0.71 on the European fixes and 0.59 on home hours, which are largely the same trade. It is the best of 20 pair and rule results, and scores about 0.81 against a needed 0.95 once that is allowed for. An observation, not a lead: it was picked after seeing the results.
     - The comparison with shifted hours and the relative-volume check were not run, because no rule passed the other lines.
 
+11. **Currency ranking** ✅ (built and studied 2026-12-27): each month, buy the top three and sell the bottom three of eight currencies, ranked by interest rate (carry), by 12-month return (momentum), or half of each. Nothing tuned; judged once on Feb 2000 to Jun 2025 against a pass mark set beforehand (`python -m backtester.data.macro`, then `python -m backtester.ranking_study`). **Result: all three fail; no reserve candidate.** Spec: `docs/superpowers/specs/2026-12-27-currency-ranking-design.md`.
+
+    | Rule | Sharpe before costs | After costs | Net % a year | Largest fall | First / second half, net % a year |
+    |---|---|---|---|---|---|
+    | Carry | 0.29 | 0.18 | 1.49 | 35% | 3.12 / −0.12 |
+    | Momentum | 0.04 | −0.09 | −0.68 | 44% | 0.94 / −2.30 |
+    | Both | 0.24 | 0.12 | 0.66 | 26% | 2.27 / −0.93 |
+
+    - Costs don't decide this one: even before any costs, no rule reaches the Sharpe of 0.5 it needs. Spreads and slippage took under 0.1% a year; the assumed 0.5% broker's cut took 0.6% to 0.9%.
+    - Carry earned 2.8% a year in interest and lost 0.5% on exchange rates. It lost 29% from August 2008 to January 2009, when momentum gained 13%. Combining them reduced the largest fall but not enough to pass.
+    - All three did worse in the second half, from October 2012. Carry has been about flat since 2011 (0.09% a year).
+    - A separate script reproduced carry's total net return to eight decimal places.
+
 ## 13. Open decisions
 
 - Which instruments to start with (FX pairs, stocks, or both)?
