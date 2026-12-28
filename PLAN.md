@@ -246,6 +246,23 @@ data/            # local Parquet store (git-ignored)
         - Stops of 1, 1.5, 2 and 3 ATR with targets of 0.5, 1, 2 and 3 times the stop, trading the way the entry bar closed: all 32 combinations lost 0.10 to 0.18 ATR per trade. On heavy volume alone 31 of 32 lost, and the other made 0.006 with a margin of error of about 0.16.
         - Not covered: trailing stops, and bars that closed inside the zone.
 
+13. **Bitcoin trend rule** ✅ (built and studied 2026-12-28): hold bitcoin when it is above its 200-day average, otherwise cash. Is that better than simply holding it? Bitstamp hourly prices, Jan 2013 to Jun 2025, 0.30% cost per side (assumed), judged once against a pass mark set beforehand (`python -m backtester.bitcoin_trend_study`). **Result: fails, meeting two of five lines.** Spec: `docs/superpowers/specs/2026-12-28-bitcoin-trend-design.md`.
+
+    | Line | Rule | Holding | Needed | Met |
+    |---|---|---|---|---|
+    | Sharpe | 1.36 | 1.31 | 95% confidence it is higher (got 60%) | No |
+    | Worst fall | 71% | 85% | at most two thirds of holding's (57%) | No |
+    | Sharpe, first half / second half | 1.67 / 0.96 | 1.48 / 1.13 | higher in both | No |
+    | Sharpe at double costs | 1.33 | 1.31 | higher | Yes |
+    | Sharpe on ether (from Mar 2018) | 0.73 | 0.60 | higher | Yes |
+
+    - The rule turned 1 into 4,736 and holding turned 1 into 8,071. Most of both came from 2013 and 2017, so neither says much about the future.
+    - It helped in the falling years (2014: −47% against −56%; 2018: −55% against −73%; 2022: 0% against −64%) and lost ground in the recoveries and in 2021 (−26% against +59%). It made 85 trades and held bitcoin 63% of the time.
+    - Averages of 100, 150, 250 and 300 days gave Sharpes of 1.49, 1.46, 1.33 and 1.36. For information only: picking the best afterwards would be search luck.
+    - *What this can't rule out:* a modest improvement. Only a Sharpe about 0.5 better than holding would have been found reliably.
+    - Data checks: no hours missing from the source; daily closes differ from Coinbase's by a median of 0.03% since 2016, up to 6% on single days in 2017. Bitstamp's outage in January 2015 (4.5 days) is handled as no trading.
+    - A separate script reproduced the Sharpes, falls, totals and trade counts for bitcoin at both cost levels and for ether.
+
 ## 13. Open decisions
 
 - Which instruments to start with (FX pairs, stocks, or both)?
