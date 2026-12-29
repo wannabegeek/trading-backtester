@@ -289,6 +289,25 @@ data/            # local Parquet store (git-ignored)
     - *1h bars: left out.* The median hourly move is 0.27% and 23% of hours move more than the 0.60% round trip, against 46% of 4-hour bars and 76% of days.
     - Checks: on made-up random prices none of 1,500 tries passed. A separate script reproduced the EMA, Donchian and Bollinger results on both timeframes, for bitcoin at both cost levels and for ether. MACD and RSI were checked separately only on made-up prices, by the reviewer. The reserve is untouched.
 
+15. **Following trends across many coins** ✅ (built and studied 2026-12-29): a published rule (Zarattini, Pagani and Barbon, 2025) that follows price breakouts over nine lengths, on the 20 most traded coins each month. Is that better than holding the same coins at the same sizes? Binance's free archive, including collapsed coins, Jan 2020 to Jun 2025, 0.30% cost per side (assumed), nothing tuned, judged once against a pass mark set beforehand (`python -m backtester.data.coins`, then `python -m backtester.crypto_trends_study`). **Result: fails, meeting three of six lines.** Spec: `docs/superpowers/specs/2026-12-29-crypto-trends-design.md`.
+
+    | Line | Rule | Compared with | Needed | Met |
+    |---|---|---|---|---|
+    | Sharpe, against holding the same coins | 1.00 | 0.78 | 95% confidence it is higher (got 80%) | No |
+    | Sharpe, against holding bitcoin alone | 1.00 | 1.17 | higher | No |
+    | Worst fall, volatility matched | 14.2% | 14.4% | at most two thirds (9.6%) | No |
+    | Sharpe, first half / second half | 1.17 / 0.81 | 0.75 / 0.81 | higher in both (second only just: 0.810 against 0.807) | Yes |
+    | Sharpe at double costs | 0.84 | 0.75 | higher | Yes |
+    | Sharpe without the best coin (TRX) | 0.91 | 0.73 | higher | Yes |
+
+    - The rule turned 1 into 1.53, holding the coins 2.07, and bitcoin alone 4.60 (all sized to volatility, so mostly in cash: 9%, 25% and 44% invested on average).
+    - It lost less in 2022 (−7% against −27% for holding and −32% for bitcoin) and gained less than holding in every rising year. Its smaller falls come from holding less: once volatility is matched they are the same.
+    - The paper reports a Sharpe of 1.57 from 2015 at 0.10% costs. At that cost we get 1.10 from 2020. The periods, prices and coins differ, so this doesn't show the paper is wrong.
+    - For information only: 10 and 30 coins gave 1.25 and 1.03, against 0.98 and 0.74 for holding. Single lengths ran from 0.60 (250 days) to 1.30 (20 days). Picking the best afterwards would be search luck.
+    - *What this can't rule out:* a modest improvement. Only a Sharpe about 0.9 to 1.0 better than holding would have been found reliably, and the gap here was 0.22.
+    - Changed during the build, before any results: a coin over its whole share is always cut back (no borrowing), and bitcoin alone is never dropped for being quiet.
+    - Checks: 0 of 400 made-up markets without trends passed. A separate script reproduced the Sharpes, falls and totals for the rule and holding at both cost levels, and for bitcoin. The reserve is untouched.
+
 ## 13. Open decisions
 
 - Which instruments to start with (FX pairs, stocks, or both)?
