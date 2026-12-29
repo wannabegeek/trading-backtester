@@ -94,7 +94,8 @@ def confidence(rule: np.ndarray, hold: np.ndarray, seed: int = 0) -> float:
     return float((sharpes(rule) > sharpes(hold)).mean())
 
 
-def judge(btc: TrendRun, btc_double: TrendRun, eth: TrendRun) -> Verdict:
+def judge(btc: TrendRun, btc_double: TrendRun, eth: TrendRun,
+          min_confidence: float = MIN_CONFIDENCE) -> Verdict:
     half = len(btc.rule) // 2
     figures = {
         "Sharpe": (sharpe(btc.rule), sharpe(btc.hold)),
@@ -112,7 +113,7 @@ def judge(btc: TrendRun, btc_double: TrendRun, eth: TrendRun) -> Verdict:
     sure = confidence(btc.rule, btc.hold)
     fall, hold_fall = figures["worst fall"]
     return Verdict(sure, figures, {
-        "beats_holding": better("Sharpe") and sure >= MIN_CONFIDENCE,
+        "beats_holding": better("Sharpe") and sure >= min_confidence,
         "smaller_fall": fall <= MAX_FALL_RATIO * hold_fall * (1 + 1e-9),
         "halves": better("Sharpe, first half") and better("Sharpe, second half"),
         "double_costs": better("Sharpe, double costs"),

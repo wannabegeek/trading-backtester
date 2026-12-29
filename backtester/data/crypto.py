@@ -22,10 +22,13 @@ from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
+import numpy as np
 import polars as pl
+import torch
 
 from backtester.config import Settings, load_settings
 from backtester.data.holdout import HoldoutGuard
+from backtester.engine.market import Market
 
 MARKETS = {  # first hour of the first full day used
     "BTCUSD": datetime(2012, 1, 1, tzinfo=UTC),
@@ -42,6 +45,7 @@ MAX_HOLE = timedelta(days=7)    # hours the source left out, in one stretch
 MAX_EDGE = timedelta(hours=24)  # missing at either end
 RETRIES, RETRY_WAIT, PAUSE = 3, 5, 0.3
 
+BAR_HOURS = {"4h": 4, "1d": 24}
 PRICES = ("open", "high", "low", "close")
 SCHEMA = {"timestamp": pl.Datetime("us", "UTC"), **{k: pl.Float64 for k in (*PRICES, "volume")}}
 
@@ -144,6 +148,28 @@ def daily_closes(bars: pl.DataFrame) -> pl.DataFrame:
     return (bars.sort("timestamp").group_by(date=pl.col("timestamp").dt.date())
             .agg(close=real, raw=pl.col("close").last()).sort("date")
             .select("date", pl.col("close").forward_fill().fill_null(pl.col("raw"))))
+
+
+def crypto_market(bars: pl.DataFrame, instrument: str, timeframe: str) -> Market:
+    """4-hour or daily bars from midnight UTC, for the engine.
+
+    Built only from hours with trades, so a bar opens at its first real trade and a
+    bar with none is left out. The last row isn't a real bar: every price is the
+    final close, so that a position held through the last real bar can be valued.
+    """
+    if timeframe not in BAR_HOURS:
+        raise ValueError(f"no {timeframe} bars, only {', '.join(BAR_HOURS)}")
+    b = (bars.filter(pl.col("volume") > 0).sort("timestamp")
+         .group_by_dynamic("timestamp", every=timeframe)
+         .agg(pl.col("open").first(), pl.col("high").max(), pl.col("low").min(),
+              pl.col("close").last()))
+    if b.is_empty():
+        raise ValueError("no bars")
+    times = b["timestamp"].dt.replace_time_zone(None).to_numpy().astype("datetime64[us]")
+    end, last = times[-1] + np.timedelta64(BAR_HOURS[timeframe], "h"), b["close"][-1]
+    prices = [torch.tensor([*b[k], last], dtype=torch.float64) for k in PRICES]
+    return Market(instrument, timeframe, np.append(times, end), *prices,
+                  torch.zeros(len(b) + 1, dtype=torch.float64))
 
 
 def coinbase_closes(settings: Settings, get: Callable[[str], bytes] = _get) -> pl.DataFrame:
