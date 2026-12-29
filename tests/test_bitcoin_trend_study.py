@@ -76,6 +76,13 @@ def test_confidence_threshold(monkeypatch, value, ok):
     assert study.judge(good, good, good).lines["beats_holding"] is ok
 
 
+@pytest.mark.parametrize("value, ok", [(.995, True), (.9949, False)])
+def test_stricter_confidence(monkeypatch, value, ok):
+    good = as_run(GOOD, HOLD)
+    monkeypatch.setattr(study, "confidence", lambda *a, **k: value)
+    assert study.judge(good, good, good, .995).lines["beats_holding"] is ok
+
+
 @pytest.mark.parametrize("rule, ok", [(.4, True), (.401, False)])
 def test_fall_threshold(monkeypatch, rule, ok):
     good = as_run(GOOD, HOLD)

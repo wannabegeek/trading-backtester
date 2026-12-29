@@ -263,6 +263,32 @@ data/            # local Parquet store (git-ignored)
     - Data checks: no hours missing from the source; daily closes differ from Coinbase's by a median of 0.03% since 2016, up to 6% on single days in 2017. Bitstamp's outage in January 2015 (4.5 days) is handled as no trading.
     - A separate script reproduced the Sharpes, falls, totals and trade counts for bitcoin at both cost levels and for ether.
 
+14. **Indicator strategies on bitcoin** ✅ (built and studied 2026-12-28): do the five strategies already tested on forex beat simply holding bitcoin? Long or cash, re-tuned each year on the four years before, 20 searches per try, 0.30% cost per side (assumed), July 2017 to June 2025, judged once against a pass mark set beforehand (`python -m backtester.bitcoin_indicators_study`). **Result: none of the ten tries passes.** Spec: `docs/superpowers/specs/2026-12-28-bitcoin-indicators-design.md`.
+
+    Holding: Sharpe 1.02 (1.21 then 0.78 by half), worst fall 83%. Confidence needed: 99.5%. Worst fall allowed: 56%.
+
+    | Strategy | Bars | Sharpe | Confidence | Halves | Double costs (holding 1.02) | Worst fall | Ether, rule / holding | Lines met |
+    |---|---|---|---|---|---|---|---|---|
+    | EMA crossover | 1d | 1.09 | 60% | 1.50 / 0.54 | 0.92 | 73% | 0.88 / 1.00 | 0 |
+    | MACD | 1d | 1.15 | 74% | 1.46 / 0.75 | 1.03 | 70% | 1.04 / 1.00 | 2 |
+    | Donchian breakout | 1d | 1.10 | 59% | 1.45 / 0.64 | 1.02 (just below) | 55% | 1.16 / 1.00 | 2 |
+    | RSI reversion | 1d | 0.35 | 4% | 0.32 / 0.40 | 0.21 | 37% | 0.20 / 1.00 | 1 |
+    | Bollinger reversion | 1d | 0.26 | 1% | 0.14 / 0.45 | 0.17 | 57% | 0.05 / 1.00 | 0 |
+    | EMA crossover | 4h | 1.15 | 70% | 1.38 / 0.86 | 0.97 | 60% | 0.87 / 0.72 | 2 |
+    | MACD | 4h | 0.96 | 38% | 1.33 / 0.44 | 0.74 | 69% | 0.67 / 0.72 | 0 |
+    | Donchian breakout | 4h | 0.96 | 38% | 1.28 / 0.52 | 0.77 | 46% | 1.07 / 0.72 | 2 |
+    | RSI reversion | 4h | −0.01 | 1% | −0.18 / 0.23 | −0.12 | 63% | −0.10 / 0.72 | 0 |
+    | Bollinger reversion | 4h | 0.12 | 0% | −0.01 / 0.34 | 0.03 | 67% | −0.33 / 0.72 | 0 |
+
+    - The trend strategies (EMA, MACD, Donchian) came out close to holding, as the 200-day rule did. They lost much less in 2018, somewhat less in 2022, and lagged in nearly every rising year. Five of the six were behind holding in the second half.
+    - Buying dips (RSI, Bollinger) did far worse than holding on both timeframes, before costs as well as after.
+    - Nothing made more money: holding turned 1 into 43, the best try (EMA crossover, 4h) into 36.
+    - Donchian breakout had the smaller falls and beat holding on ether on both timeframes. An observation, not a lead: it was picked after seeing the results, and it was no better than holding for risk on bitcoin.
+    - *What this can't rule out:* a modest improvement. Only a Sharpe about 0.8 better than holding would have been found reliably.
+    - *Volume at support on bitcoin: not built.* A 0.60% round trip is 0.74 of a typical hourly ATR on bitcoin and 0.58 on ether, against about 0.1 on forex, where heavy volume changed results by at most about 0.14 ATR.
+    - *1h bars: left out.* The median hourly move is 0.27% and 23% of hours move more than the 0.60% round trip, against 46% of 4-hour bars and 76% of days.
+    - Checks: on made-up random prices none of 1,500 tries passed. A separate script reproduced the EMA, Donchian and Bollinger results on both timeframes, for bitcoin at both cost levels and for ether. MACD and RSI were checked separately only on made-up prices, by the reviewer. The reserve is untouched.
+
 ## 13. Open decisions
 
 - Which instruments to start with (FX pairs, stocks, or both)?

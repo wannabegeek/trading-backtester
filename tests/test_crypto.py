@@ -185,3 +185,62 @@ def test_coinbase_never_asks_past_cutoff(settings):
     assert got["date"][-1] == date(2025, 6, 30)
     assert len(got) == got["date"].n_unique() == (date(2025, 6, 30) - date(2016, 1, 1)).days + 1
     assert max(re.search(r"end=(\S{10})", u)[1] for u in urls) == "2025-06-30"
+
+
+def hourly(prices, start=datetime(2024, 3, 9, tzinfo=UTC), empty=()):
+    """Bars from (open, high, low, close); ``empty`` hours have no trades."""
+    o, h, low, c = zip(*prices, strict=True)
+    return pl.DataFrame({
+        "timestamp": [start + i * HOUR for i in range(len(prices))],
+        "open": o, "high": h, "low": low, "close": c,
+        "volume": [0. if i in empty else 1. for i in range(len(prices))]},
+        schema=crypto.SCHEMA)
+
+
+def ramp(n):
+    return [(100. + i, 103. + i, 98. + i, 101. + i) for i in range(n)]
+
+
+@pytest.mark.parametrize("timeframe, hours", [("4h", 4), ("1d", 24)])
+def test_bars_add_up(timeframe, hours):
+    m = crypto.crypto_market(hourly(ramp(48)), "BTCUSD", timeframe)
+    first = [100. + i for i in range(0, 48, hours)]
+    assert (m.instrument, m.timeframe) == ("BTCUSD", timeframe)
+    assert m.open.tolist()[:-1] == first
+    assert m.high.tolist()[:-1] == [p + hours - 1 + 3 for p in first]
+    assert m.low.tolist()[:-1] == [p - 2 for p in first]
+    assert m.close.tolist()[:-1] == [p + hours for p in first]
+    assert m.spread_open.abs().sum() == 0
+
+
+def test_bars_start_at_midnight_utc():
+    # US clocks changed on 10 March 2024; UTC bars must not move.
+    m = crypto.crypto_market(hourly(ramp(72)), "BTCUSD", "1d")
+    assert [str(t)[:16] for t in m.timestamps] == [
+        f"2024-03-{d:02}T00:00" for d in (9, 10, 11, 12)]
+    m = crypto.crypto_market(hourly(ramp(72)), "BTCUSD", "4h")
+    assert {int(str(t)[11:13]) for t in m.timestamps} == {0, 4, 8, 12, 16, 20}
+
+
+def test_empty_first_hour():
+    prices = ramp(8)
+    prices[4] = (1., 999., 1., 1.)    # no trade, so none of this counts
+    m = crypto.crypto_market(hourly(prices, empty=[4]), "BTCUSD", "4h")
+    assert (m.open[1], m.high[1], m.low[1], m.close[1]) == (105, 110, 103, 108)
+
+
+def test_empty_bar_left_out():
+    m = crypto.crypto_market(hourly(ramp(12), empty=[4, 5, 6, 7]), "BTCUSD", "4h")
+    assert [str(t)[11:13] for t in m.timestamps] == ["00", "08", "12"]
+    assert m.open.tolist() == [100, 108, 112]
+
+
+def test_closing_bar():
+    m = crypto.crypto_market(hourly(ramp(8)), "BTCUSD", "4h")
+    assert len(m) == 3 and str(m.timestamps[-1])[11:13] == "08"
+    assert {float(x[-1]) for x in (m.open, m.high, m.low, m.close)} == {108.}
+
+
+def test_other_timeframes_refused():
+    with pytest.raises(ValueError, match="1h"):
+        crypto.crypto_market(hourly(ramp(8)), "BTCUSD", "1h")
